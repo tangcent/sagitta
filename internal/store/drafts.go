@@ -45,8 +45,11 @@ type DraftBody struct {
 	Summary      string          `json:"summary"`
 	NextAction   json.RawMessage `json:"next_action,omitempty"`
 	Review       json.RawMessage `json:"review,omitempty"`
-	Planner      PlannerUsage    `json:"planner"`
-	Error        string          `json:"error,omitempty"`
+	// Tools are reusable tools proposed with the workflow; registering the
+	// draft publishes them.
+	Tools   json.RawMessage `json:"tools,omitempty"`
+	Planner PlannerUsage    `json:"planner"`
+	Error   string          `json:"error,omitempty"`
 }
 
 // Turn is one message in a draft's conversation.

@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/tangcent/sagitta/internal/coderun"
 	"github.com/tangcent/sagitta/internal/workflow"
 )
 
@@ -22,6 +23,29 @@ type Env struct {
 	State map[string]any
 	// Emit appends a result entry to the run's history.
 	Emit func(entry any)
+	// Ops is the catalog the run uses, for operations that call others
+	// (code steps and reusable tools).
+	Ops *Registry
+	// Code configures the isolated code runtime for code-backed
+	// operations.
+	Code coderun.Config
+	// Trace, if set, receives a code-backed operation's host calls and
+	// console output for the current step's record.
+	Trace func(calls []coderun.Call, logs []string)
+}
+
+// Caller lets code call registered operations with the run's environment.
+// The code runtime has already checked the step's permissions.
+type Caller struct{ Env *Env }
+
+// CallOp implements coderun.OpCaller.
+func (c Caller) CallOp(ctx context.Context, ref string, in map[string]any) (map[string]any, error) {
+	name, ver := workflow.SplitOp(ref)
+	op, ok := c.Env.Ops.Get(name, ver)
+	if !ok {
+		return nil, fmt.Errorf("operation %s is not installed", ref)
+	}
+	return op.Run(ctx, c.Env, in)
 }
 
 // Func implements an operation.
@@ -55,6 +79,24 @@ type Registry struct {
 // NewRegistry returns an empty registry.
 func NewRegistry() *Registry {
 	return &Registry{ops: map[string]Op{}, latest: map[string]string{}}
+}
+
+// Clone returns a copy that can be extended without changing r.
+func (r *Registry) Clone() *Registry {
+	c := NewRegistry()
+	for k, v := range r.ops {
+		c.ops[k] = v
+	}
+	for k, v := range r.latest {
+		c.latest[k] = v
+	}
+	return c
+}
+
+// Has reports whether any version of name is registered.
+func (r *Registry) Has(name string) bool {
+	_, ok := r.latest[name]
+	return ok
 }
 
 // Register adds an operation version. Versions are positive integers.

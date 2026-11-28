@@ -1,6 +1,6 @@
 # Sagitta implementation plan
 
-Sagitta is in stage 3. The first milestone is a macOS CLI that turns a natural-language request into a reviewable workflow, saves an approved version, and runs it on schedule after the CLI exits. The runner measures model calls and token usage so we can verify the benefit of planning up front.
+Stage 3 is complete; stage 4 comes next. The first milestone is a macOS CLI that turns a natural-language request into a reviewable workflow, saves an approved version, and runs it on schedule after the CLI exits. The runner measures model calls and token usage so we can verify the benefit of planning up front.
 
 ## Current status
 
@@ -35,9 +35,12 @@ Decisions made while implementing:
 - `draft test` runs the workflow once from empty task state and stores nothing. Its model steps do call the runtime provider.
 - Go 1.26, because the pure-Go SQLite driver (`modernc.org/sqlite`) needs it.
 
-**Stage 3 — generated code and reusable tools (in progress)**
+**Stage 3 — generated code and reusable tools (done)**
 
-- The isolated code runtime is in place ([internal/coderun](../internal/coderun)). Workflows cannot use it yet: code steps, review of their code and permissions, reusable tools and planner support come next.
+- The isolated code runtime is in place ([internal/coderun](../internal/coderun)), and workflows can use it through `code` steps: JavaScript with an output schema and a permission list. Validation parses the code without running it and checks that its permitted operations exist at a pinned version. Review shows each code step's full source, what it may reach, and an effect that is the strongest its permissions allow. The approval covers the source and permissions together, so changing either needs a new approval. Runs record every host call, refused ones marked, and the code's console output. The planning guide describes code steps, so agent sessions and the service planner can write them.
+- Reusable tools are in place ([internal/tools](../internal/tools)). A tool is approved, versioned code with typed inputs, an output schema and its own permissions. Each version is immutable and appears in the operation catalog as `name@version`, so workflows pin it, `ops list` and `tool list|show` show it, and later drafts find it in the brief. An agent session can propose new tools with the workflow that first uses them (`draft submit --tool`). Review shows each new tool's code and permissions, and registering the draft publishes the tools and approves them with the workflow. `tool create` publishes one directly.
+- Tests verify the stage 3 criterion for tools: one workflow creates a tool, another reuses that version, and after a second version is published a schedule-only edit keeps the first version pin and its approval.
+- The CI-polling and merge example is in [examples/ci-merge](../examples/ci-merge): two tools, `github.pr_status` (read) and `github.merge` (write), and a workflow that polls a pull request every five minutes and merges it once every check passes on its current head commit. Tests run it against a fake GitHub ([internal/testutil/fakegithub.go](../internal/testutil/fakegithub.go)): it waits while checks are missing or running, reports a failing commit once rather than on every poll, does not merge when the head moves between reading the checks and merging, merges at the checked commit once the new head passes, does nothing after merging, and fails the run without merging or changing state when GitHub returns an error. No run makes a model call.
 - A code step is JavaScript that defines `main(input)` and returns a JSON object. It runs in a separate worker process, which is the `sagitta` binary itself. The code's only way out is through host calls that the service checks against the step's declared permissions: `sagitta.fetch` reaches only the declared HTTPS hosts, redirects included; `sagitta.readFile` reads only within the declared paths, after resolving `..` and symlinks; `sagitta.op` calls only the declared registered operations. A refused call throws in the code, and every call, refused or not, is recorded with the step.
 - Tests show each kind of undeclared access is denied. They also show that code which escaped the interpreter still could not read the home folder or a declared path directly, write a file, connect to the network, look up DNS or start a program. With the sandbox turned off, the same test fails on every one of those.
 
@@ -47,6 +50,17 @@ Decisions made while implementing:
 - The worker runs under `sandbox-exec` with a deny-by-default profile. The profile allows only reading the worker binary, the system libraries and the dyld cache, listing `/`, reading sysctl values, and signalling itself. `sandbox-exec` is deprecated but still ships with macOS. Where it is missing, and on other platforms, code steps are refused rather than run without isolation.
 - Permission checks happen in the service, not the worker, so the worker is never trusted. File reads in the service are safe from symlink swaps because the code cannot create files or links.
 - Listing an operation in a step's permissions allows it with any input. The operation's own effect (read, write, state) is what review shows.
+- Hosts are declared as `hosts` (GET and HEAD only, shown as a read) or `write_hosts` (any method, shown as a write), so review can tell polling an API from changing something through it.
+- Operations a code step calls share the run's state and results, like operation steps, so state they change is committed only when the whole run succeeds.
+- A tool version is approved when it is published, separately from the workflows that use it, and a workflow's approval covers the pinned tool versions it names. Because versions never change, approving a workflow once is enough.
+- Publishing content identical to the latest version returns that version instead of adding a copy. A draft whose proposed tool would get a different version at registration, because someone published that name meanwhile, is refused and goes back to review.
+- Tool names are `group.name` and cannot reuse a built-in operation's name. `safe_to_repeat` cannot be set on a tool that writes.
+- A tool's host calls are recorded with the workflow step that called it.
+- Only agent sessions propose tools for now; the service planner's reply has no place for them.
+- Code steps time out after 30 seconds unless `timeout_seconds` says otherwise, shorter than the 5 minutes for operation steps, because generated code should not wait long.
+- The merge tool sends the head commit whose checks it saw pass, so GitHub refuses the merge if anything was pushed since. The refusal is reported as an unmerged result, not a failed run, and the next poll checks the new head. Without that guard, the test merges a commit whose checks never ran.
+- Failing checks are remembered per head commit, so each failing commit is reported once.
+- The example's GitHub requests are unauthenticated, which works only for public repositories and the low anonymous rate limit. Credentials for integrations come with stage 4.
 - Limits: 30 s per step by default, after which the worker is killed; 256 KiB of code; 1 MiB of output; 5 MiB per fetched response or read file; 1,000 host calls. Memory is limited only softly (`GOMEMLIMIT=256MiB`); macOS does not enforce a hard address-space limit.
 
 ## First workflow

@@ -1,0 +1,87 @@
+{
+  "name": "merge-when-green",
+  "description": "Every five minutes, check a pull request. Merge it once every check passes on its current head commit; report each failing head commit once.",
+  "trigger": {
+    "type": "cron",
+    "schedule": "*/5 * * * *",
+    "timezone": "UTC",
+    "missed": "skip"
+  },
+  "steps": [
+    {
+      "id": "status",
+      "op": "github.pr_status@1",
+      "input": {
+        "api": "https://__GITHUB_HOST__",
+        "repo": "__REPO__",
+        "number": 0
+      }
+    },
+    {
+      "id": "new_failure",
+      "op": "state.filter_unseen",
+      "input": {
+        "items": {
+          "$ref": "status.failures"
+        },
+        "key": "id",
+        "set": "reported_failures"
+      }
+    },
+    {
+      "id": "report_failure",
+      "op": "result.log",
+      "when": {
+        "ref": "new_failure.items",
+        "is": "nonempty"
+      },
+      "input": {
+        "label": "checks failed",
+        "value": {
+          "$ref": "new_failure.items"
+        }
+      }
+    },
+    {
+      "id": "merge",
+      "op": "github.merge@1",
+      "when": {
+        "ref": "status.ready",
+        "is": "true"
+      },
+      "input": {
+        "api": "https://__GITHUB_HOST__",
+        "repo": "__REPO__",
+        "number": 0,
+        "sha": {
+          "$ref": "status.head_sha"
+        }
+      }
+    },
+    {
+      "id": "report_merge",
+      "op": "result.log",
+      "when": {
+        "ref": "merge.result",
+        "is": "nonempty"
+      },
+      "input": {
+        "label": "merge",
+        "value": {
+          "$ref": "merge.result"
+        }
+      }
+    },
+    {
+      "id": "remember",
+      "op": "state.mark_seen",
+      "input": {
+        "items": {
+          "$ref": "new_failure.items"
+        },
+        "key": "id",
+        "set": "reported_failures"
+      }
+    }
+  ]
+}

@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/tangcent/sagitta/internal/core"
+	"github.com/tangcent/sagitta/internal/tools"
 	"github.com/tangcent/sagitta/internal/workflow"
 )
 
@@ -61,6 +62,10 @@ func Handler(c *core.Core) http.Handler {
 	mux.HandleFunc("GET /v1/health", h.health)
 	mux.HandleFunc("GET /v1/ops", h.ops)
 	mux.HandleFunc("POST /v1/review", h.review)
+	mux.HandleFunc("GET /v1/tools", h.listTools)
+	mux.HandleFunc("POST /v1/tools", h.createTool)
+	mux.HandleFunc("POST /v1/tools/review", h.reviewTool)
+	mux.HandleFunc("GET /v1/tools/{ref}", h.getTool)
 	mux.HandleFunc("GET /v1/tasks", h.listTasks)
 	mux.HandleFunc("POST /v1/tasks", h.createTask)
 	mux.HandleFunc("GET /v1/tasks/{ref}", h.getTask)
@@ -144,7 +149,51 @@ func (h *handler) health(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *handler) ops(w http.ResponseWriter, r *http.Request) {
-	write(w, h.c.Ops(), nil)
+	specs, err := h.c.Ops()
+	write(w, specs, err)
+}
+
+// ToolReviewResponse is a tool review, and whether an identical latest
+// version already exists.
+type ToolReviewResponse struct {
+	Review   tools.Review `json:"review"`
+	Existing bool         `json:"existing"`
+}
+
+// ToolCreateResponse is a published tool version.
+type ToolCreateResponse struct {
+	Tool    core.ToolView `json:"tool"`
+	Created bool          `json:"created"`
+}
+
+func (h *handler) listTools(w http.ResponseWriter, r *http.Request) {
+	ts, err := h.c.ListTools()
+	write(w, ts, err)
+}
+
+func (h *handler) getTool(w http.ResponseWriter, r *http.Request) {
+	t, err := h.c.GetTool(r.PathValue("ref"))
+	write(w, t, err)
+}
+
+func (h *handler) reviewTool(w http.ResponseWriter, r *http.Request) {
+	var d tools.Def
+	if err := decodeInto(r, &d); err != nil {
+		write(w, nil, err)
+		return
+	}
+	rev, existing, err := h.c.ReviewTool(d)
+	write(w, ToolReviewResponse{Review: rev, Existing: existing}, err)
+}
+
+func (h *handler) createTool(w http.ResponseWriter, r *http.Request) {
+	var d tools.Def
+	if err := decodeInto(r, &d); err != nil {
+		write(w, nil, err)
+		return
+	}
+	t, created, err := h.c.CreateTool(d, "cli")
+	write(w, ToolCreateResponse{Tool: t, Created: created}, err)
 }
 
 func (h *handler) review(w http.ResponseWriter, r *http.Request) {
@@ -300,6 +349,8 @@ type DraftSubmit struct {
 	Revision int                 `json:"revision"`
 	Summary  string              `json:"summary"`
 	Workflow workflow.Definition `json:"workflow"`
+	// Tools are reusable tools proposed with the workflow.
+	Tools []tools.Def `json:"tools,omitempty"`
 }
 
 // DraftAnswer answers or registers a draft at a revision.
@@ -371,6 +422,6 @@ func (h *handler) submitDraft(w http.ResponseWriter, r *http.Request) {
 		write(w, nil, err)
 		return
 	}
-	d, err := h.c.SubmitDraft(r.PathValue("id"), req.Revision, req.Workflow, req.Summary)
+	d, err := h.c.SubmitDraft(r.PathValue("id"), req.Revision, req.Workflow, req.Summary, req.Tools)
 	write(w, d, err)
 }

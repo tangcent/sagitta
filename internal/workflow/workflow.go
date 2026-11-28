@@ -1,8 +1,9 @@
 // Package workflow defines Sagitta's stored workflow format and validates it
 // against the catalog of registered operations.
 //
-// A workflow is an ordered list of steps. Each step either calls a registered
-// operation ("op") or makes an explicit model call ("model"). Step inputs are
+// A workflow is an ordered list of steps. Each step calls a registered
+// operation ("op"), makes an explicit model call ("model"), or runs
+// generated JavaScript in the isolated code runtime ("code"). Step inputs are
 // literal JSON values or references to an earlier step's output, written as
 // {"$ref": "<step>.<field>"}. A step may carry a "when" condition on an
 // earlier output; a step whose condition is false is skipped, and its outputs
@@ -19,6 +20,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/tangcent/sagitta/internal/coderun"
 	"github.com/tangcent/sagitta/internal/cron"
 	"github.com/tangcent/sagitta/internal/schema"
 )
@@ -49,6 +51,7 @@ type Step struct {
 	ID             string                     `json:"id"`
 	Op             string                     `json:"op,omitempty"`
 	Model          *ModelStep                 `json:"model,omitempty"`
+	Code           *CodeStep                  `json:"code,omitempty"`
 	Input          map[string]json.RawMessage `json:"input,omitempty"`
 	When           *Condition                 `json:"when,omitempty"`
 	TimeoutSeconds int                        `json:"timeout_seconds,omitempty"`
@@ -61,6 +64,43 @@ type ModelStep struct {
 	Instructions string          `json:"instructions"`
 	OutputSchema json.RawMessage `json:"output_schema"`
 	Provider     string          `json:"provider,omitempty"`
+}
+
+// CodeStep is generated JavaScript run in the isolated code runtime. The
+// step's inputs are passed to main(input); its return value must validate
+// against OutputSchema, whose top-level properties become the step's
+// outputs. Permissions list everything the code may reach; the approval
+// covers the source and the permissions together.
+type CodeStep struct {
+	Source       string              `json:"source"`
+	OutputSchema json.RawMessage     `json:"output_schema"`
+	Permissions  coderun.Permissions `json:"permissions"`
+}
+
+// CodeEffect is the strongest effect a code step's permissions allow.
+func CodeEffect(c CodeStep, cat Catalog) Effect {
+	rank := map[Effect]int{EffectNone: 0, EffectRead: 1, EffectState: 2, EffectWrite: 3}
+	e := EffectNone
+	raise := func(x Effect) {
+		if rank[x] > rank[e] {
+			e = x
+		}
+	}
+	if len(c.Permissions.Hosts) > 0 || len(c.Permissions.ReadPaths) > 0 {
+		raise(EffectRead)
+	}
+	if len(c.Permissions.WriteHosts) > 0 {
+		raise(EffectWrite)
+	}
+	for _, o := range c.Permissions.Ops {
+		name, ver := SplitOp(o)
+		if spec, ok := cat.Lookup(name, ver); ok {
+			raise(spec.Effect)
+		} else {
+			raise(EffectWrite)
+		}
+	}
+	return e
 }
 
 // Condition gates a step on an earlier output.
@@ -109,6 +149,15 @@ type OpSpec struct {
 	Outputs      map[string]Type  `json:"outputs"`
 	Effect       Effect           `json:"effect"`
 	SafeToRepeat bool             `json:"safe_to_repeat"`
+	// Tool is set for reusable tools: approved, versioned code with its
+	// own permissions, run in the isolated code runtime.
+	Tool *ToolInfo `json:"tool,omitempty"`
+}
+
+// ToolInfo describes what a reusable tool version may reach.
+type ToolInfo struct {
+	Permissions coderun.Permissions `json:"permissions"`
+	ContentHash string              `json:"content_hash"`
 }
 
 // Ref returns "name@version".
@@ -224,9 +273,51 @@ func Validate(d Definition, cat Catalog) (Definition, error) {
 		}
 		var params map[string]Param
 		var outs map[string]Type
+		kinds := 0
+		for _, set := range []bool{s.Op != "", s.Model != nil, s.Code != nil} {
+			if set {
+				kinds++
+			}
+		}
 		switch {
-		case s.Op != "" && s.Model != nil:
-			fail("%s: set either op or model, not both", where)
+		case kinds > 1:
+			fail("%s: set exactly one of op, model or code", where)
+		case s.Code != nil:
+			c := *s.Code
+			c.Permissions.Ops = append([]string(nil), c.Permissions.Ops...)
+			s.Code = &c
+			if err := coderun.Check(s.Code.Source); err != nil {
+				fail("%s: code.source: %v", where, err)
+			}
+			if err := s.Code.Permissions.Validate(); err != nil {
+				fail("%s: code.permissions: %v", where, err)
+			}
+			for j, o := range s.Code.Permissions.Ops {
+				name, ver := SplitOp(o)
+				if ver == "" {
+					fail("%s: code.permissions.ops: %q must pin a version (name@version)", where, o)
+					continue
+				}
+				spec, ok := cat.Lookup(name, ver)
+				if !ok {
+					fail("%s: code.permissions.ops: unknown operation %q", where, o)
+					continue
+				}
+				s.Code.Permissions.Ops[j] = spec.Ref()
+			}
+			sc, err := schema.Parse(s.Code.OutputSchema)
+			if err != nil {
+				fail("%s: code.output_schema: %v", where, err)
+				break
+			}
+			if sc.Type != "object" || len(sc.Properties) == 0 {
+				fail("%s: code.output_schema must be an object schema with properties", where)
+				break
+			}
+			outs = map[string]Type{}
+			for k, p := range sc.Properties {
+				outs[k] = schemaType(p.Type)
+			}
 		case s.Op != "":
 			name, ver := SplitOp(s.Op)
 			spec, ok := cat.Lookup(name, ver)
@@ -254,7 +345,7 @@ func Validate(d Definition, cat Catalog) (Definition, error) {
 				outs[k] = schemaType(p.Type)
 			}
 		default:
-			fail("%s: set op or model", where)
+			fail("%s: set op, model or code", where)
 		}
 
 		for name, raw := range s.Input {
@@ -349,6 +440,9 @@ func compatible(want, got Type) bool {
 	return want == TypeAny || got == TypeAny || want == got
 }
 
+// SchemaType maps a JSON Schema type to a step value type.
+func SchemaType(t string) Type { return schemaType(t) }
+
 func schemaType(t string) Type {
 	switch t {
 	case "string":
@@ -398,11 +492,14 @@ func ContentHash(d Definition) string {
 
 // Review summarizes what a definition will do, for the person approving it.
 type Review struct {
-	Name         string       `json:"name"`
-	Trigger      string       `json:"trigger"`
-	Steps        []ReviewStep `json:"steps"`
-	Effects      []string     `json:"effects"`
-	ModelSteps   int          `json:"model_steps"`
+	Name       string       `json:"name"`
+	Trigger    string       `json:"trigger"`
+	Steps      []ReviewStep `json:"steps"`
+	Effects    []string     `json:"effects"`
+	ModelSteps int          `json:"model_steps"`
+	// Code lists each code step's source and permissions in full: the
+	// approval covers exactly this code.
+	Code         []ReviewCode `json:"code,omitempty"`
 	Dependencies []string     `json:"dependencies"`
 	ContentHash  string       `json:"content_hash"`
 }
@@ -416,6 +513,13 @@ type ReviewStep struct {
 	When   string `json:"when,omitempty"`
 }
 
+// ReviewCode is one code step's source and what it may reach.
+type ReviewCode struct {
+	ID          string              `json:"id"`
+	Source      string              `json:"source"`
+	Permissions coderun.Permissions `json:"permissions"`
+}
+
 // BuildReview describes a validated definition.
 func BuildReview(d Definition, cat Catalog) Review {
 	r := Review{Name: d.Name, Trigger: DescribeTrigger(d.Trigger), ContentHash: ContentHash(d)}
@@ -425,7 +529,18 @@ func BuildReview(d Definition, cat Catalog) Review {
 		if s.When != nil {
 			rs.When = s.When.Ref + " is " + s.When.Is
 		}
-		if s.Model != nil {
+		if s.Code != nil {
+			lines := strings.Count(strings.TrimRight(s.Code.Source, "\n"), "\n") + 1
+			rs.Kind, rs.Uses, rs.Effect = "code", fmt.Sprintf("code (%d lines)", lines), CodeEffect(*s.Code, cat)
+			p := s.Code.Permissions
+			for _, e := range PermissionEffects(p, cat) {
+				r.Effects = append(r.Effects, s.ID+" "+e)
+			}
+			for _, o := range p.Ops {
+				deps[o] = true
+			}
+			r.Code = append(r.Code, ReviewCode{ID: s.ID, Source: s.Code.Source, Permissions: p})
+		} else if s.Model != nil {
 			rs.Kind, rs.Uses, rs.Effect = "model", "model provider", EffectNone
 			if s.Model.Provider != "" {
 				rs.Uses = "model provider " + s.Model.Provider
@@ -443,6 +558,12 @@ func BuildReview(d Definition, cat Catalog) Review {
 				}
 				r.Effects = append(r.Effects, fmt.Sprintf("%s (%s): %s", s.ID, spec.Effect, detail))
 			}
+			if spec.Tool != nil {
+				rs.Kind = "tool"
+				for _, e := range PermissionEffects(spec.Tool.Permissions, cat) {
+					r.Effects = append(r.Effects, s.ID+" "+e+" (through "+s.Op+")")
+				}
+			}
 		}
 		r.Steps = append(r.Steps, rs)
 	}
@@ -451,6 +572,27 @@ func BuildReview(d Definition, cat Catalog) Review {
 	}
 	sort.Strings(r.Dependencies)
 	return r
+}
+
+// PermissionEffects lists what code with these permissions may reach, one
+// line each, as "(effect): what".
+func PermissionEffects(p coderun.Permissions, cat Catalog) []string {
+	var out []string
+	for _, h := range p.Hosts {
+		out = append(out, fmt.Sprintf("(read): fetch GET/HEAD https://%s", h))
+	}
+	for _, h := range p.WriteHosts {
+		out = append(out, fmt.Sprintf("(write): fetch any method https://%s", h))
+	}
+	for _, f := range p.ReadPaths {
+		out = append(out, fmt.Sprintf("(read): read files in %s", f))
+	}
+	for _, o := range p.Ops {
+		name, ver := SplitOp(o)
+		spec, _ := cat.Lookup(name, ver)
+		out = append(out, fmt.Sprintf("(%s): call %s with any input", spec.Effect, o))
+	}
+	return out
 }
 
 // DescribeTrigger renders a trigger in one line.

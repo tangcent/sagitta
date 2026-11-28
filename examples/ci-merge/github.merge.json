@@ -1,0 +1,63 @@
+{
+  "name": "github.merge",
+  "description": "Merge a GitHub pull request only at the given head commit; reports, without failing, when the head moved or GitHub refuses.",
+  "inputs": {
+    "api": {
+      "type": "string",
+      "required": true,
+      "description": "API base URL"
+    },
+    "repo": {
+      "type": "string",
+      "required": true,
+      "description": "owner/name"
+    },
+    "number": {
+      "type": "number",
+      "required": true,
+      "description": "pull request number"
+    },
+    "sha": {
+      "type": "string",
+      "required": true,
+      "description": "the head commit whose checks passed"
+    },
+    "method": {
+      "type": "string",
+      "description": "merge, squash or rebase (default rebase)"
+    }
+  },
+  "output_schema": {
+    "type": "object",
+    "required": [
+      "result"
+    ],
+    "properties": {
+      "result": {
+        "type": "object",
+        "required": [
+          "merged",
+          "sha",
+          "reason"
+        ],
+        "properties": {
+          "merged": {
+            "type": "boolean"
+          },
+          "sha": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  },
+  "source": "// Merge a pull request, but only at the head commit whose checks were read.\n// GitHub refuses the merge (409) if the head moved since then, so a commit\n// pushed after the checks passed is never merged unchecked.\nfunction main(input) {\n  const url = input.api + \"/repos/\" + input.repo + \"/pulls/\" + input.number + \"/merge\";\n  const r = sagitta.fetch(url, {\n    method: \"PUT\",\n    headers: {\"Accept\": \"application/vnd.github+json\", \"Content-Type\": \"application/json\"},\n    body: JSON.stringify({sha: input.sha, merge_method: input.method || \"rebase\"}),\n  });\n  if (r.status === 200) {\n    return {result: {merged: true, sha: JSON.parse(r.body).sha, reason: \"\"}};\n  }\n  if (r.status === 409) {\n    return {result: {merged: false, sha: input.sha, reason: \"the head commit changed after the checks passed; it will be checked again\"}};\n  }\n  if (r.status === 405) {\n    return {result: {merged: false, sha: input.sha, reason: \"GitHub says the pull request cannot be merged: \" + r.body}};\n  }\n  throw new Error(\"merge returned \" + r.status + \": \" + r.body);\n}\n",
+  "permissions": {
+    "write_hosts": [
+      "__GITHUB_HOST__"
+    ]
+  }
+}

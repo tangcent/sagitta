@@ -238,16 +238,16 @@ func TestAgentPlannedDraft(t *testing.T) {
 	}
 	bad := def
 	bad.Steps = append([]workflow.Step{{ID: "x", Op: "nope@1"}}, def.Steps...)
-	if _, err := e.c.SubmitDraft(d.DraftID, d.Revision, bad, "s"); !isCode(err, core.CodeInvalid) {
+	if _, err := e.c.SubmitDraft(d.DraftID, d.Revision, bad, "s", nil); !isCode(err, core.CodeInvalid) {
 		t.Fatalf("invalid workflow accepted: %v", err)
 	}
-	if _, err := e.c.SubmitDraft(d.DraftID, d.Revision, def, ""); !isCode(err, core.CodeInvalid) {
+	if _, err := e.c.SubmitDraft(d.DraftID, d.Revision, def, "", nil); !isCode(err, core.CodeInvalid) {
 		t.Fatalf("missing summary accepted: %v", err)
 	}
-	if _, err := e.c.SubmitDraft(d.DraftID, d.Revision-1, def, "s"); !isCode(err, core.CodeStale) {
+	if _, err := e.c.SubmitDraft(d.DraftID, d.Revision-1, def, "s", nil); !isCode(err, core.CodeStale) {
 		t.Fatalf("stale submit: %v", err)
 	}
-	d, err = e.c.SubmitDraft(d.DraftID, d.Revision, def, "Logs new review requests every five minutes.")
+	d, err = e.c.SubmitDraft(d.DraftID, d.Revision, def, "Logs new review requests every five minutes.", nil)
 	if err != nil || d.State != store.DraftReadyForReview || d.Review == nil || d.NextAction.Type != "review" || d.Planner.Calls != 0 {
 		t.Fatalf("submit: %+v %v", d, err)
 	}

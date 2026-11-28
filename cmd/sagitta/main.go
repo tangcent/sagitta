@@ -41,8 +41,9 @@ Usage:
   sagitta draft create "<what the task should do>" [--task <task>] [--planner agent|service]
                                                    start a task (or a change to one) from plain words
   sagitta draft brief <draft>                     what your agent session needs to plan the draft
-  sagitta draft submit <draft> --revision N -f workflow.json --summary "..."
-                                                   submit the workflow your agent session planned
+  sagitta draft submit <draft> --revision N -f workflow.json --summary "..." [--tool tool.json ...]
+                                                   submit the workflow your agent session planned,
+                                                   with any reusable tools it proposes
   sagitta draft show|test <draft>
   sagitta draft answer <draft> --revision N --text "..."   answer a question or ask for a change
   sagitta draft register <draft> --revision N     approve and register the reviewed workflow
@@ -53,6 +54,10 @@ Usage:
   sagitta provider list|remove <name>
   sagitta source add <name> --fixture file.json [--description "..."]
   sagitta source list|remove <name>
+
+  sagitta tool review|create -f tool.json         check, or publish and approve, a reusable tool version
+  sagitta tool list
+  sagitta tool show <name[@version]>
 
   sagitta task review -f workflow.json            validate and show what a workflow does
   sagitta task create -f workflow.json            register (and approve) a workflow
@@ -160,6 +165,8 @@ func main() {
 		err = runCmd(g, rest)
 	case "ops":
 		err = opsCmd(g, rest)
+	case "tool", "tools":
+		err = toolCmd(g, rest)
 	case "draft", "drafts":
 		err = draftCmd(g, rest)
 	case "provider", "providers":
@@ -612,9 +619,13 @@ func opsCmd(g globals, args []string) error {
 	}
 	return emitRaw(g, raw, func(w io.Writer) {
 		tw := tabwriter.NewWriter(w, 0, 2, 2, ' ', 0)
-		fmt.Fprintln(tw, "OPERATION\tEFFECT\tSAFE TO REPEAT\tDESCRIPTION")
+		fmt.Fprintln(tw, "OPERATION\tKIND\tEFFECT\tSAFE TO REPEAT\tDESCRIPTION")
 		for _, s := range specs {
-			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", s.Ref(), s.Effect, yesNo(s.SafeToRepeat), s.Description)
+			kind := "built-in"
+			if s.Tool != nil {
+				kind = "tool"
+			}
+			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", s.Ref(), kind, s.Effect, yesNo(s.SafeToRepeat), s.Description)
 		}
 		tw.Flush()
 	})
@@ -656,6 +667,35 @@ func printReview(w io.Writer, r workflow.Review) {
 	fmt.Fprintf(w, "  model steps: %d\n", r.ModelSteps)
 	fmt.Fprintf(w, "  pinned operations: %s\n", strings.Join(r.Dependencies, ", "))
 	fmt.Fprintf(w, "  content hash: %s\n", r.ContentHash[:12])
+	for _, c := range r.Code {
+		fmt.Fprintf(w, "  code of step %s (approving this version approves exactly this code):\n", c.ID)
+		for i, line := range strings.Split(strings.TrimRight(c.Source, "\n"), "\n") {
+			fmt.Fprintf(w, "    %3d | %s\n", i+1, line)
+		}
+		p := c.Permissions
+		if len(p.Hosts)+len(p.WriteHosts)+len(p.ReadPaths)+len(p.Ops) == 0 {
+			fmt.Fprintln(w, "    permissions: none (no network, files or operations)")
+		}
+	}
+}
+
+// printCodeActivity lists a code step's host calls and console output.
+func printCodeActivity(w io.Writer, calls []coderun.Call, logs []string) {
+	for _, c := range calls {
+		switch {
+		case c.Denied:
+			fmt.Fprintf(w, "         DENIED %s %s: %s\n", c.Kind, c.Target, c.Error)
+		case c.Error != "":
+			fmt.Fprintf(w, "         %s %s failed: %s\n", c.Kind, c.Target, c.Error)
+		case c.Status != 0:
+			fmt.Fprintf(w, "         %s %s -> %d\n", c.Kind, c.Target, c.Status)
+		default:
+			fmt.Fprintf(w, "         %s %s\n", c.Kind, c.Target)
+		}
+	}
+	for _, l := range logs {
+		fmt.Fprintf(w, "         log: %s\n", l)
+	}
 }
 
 func shortTrigger(t workflow.Trigger) string {
@@ -748,6 +788,7 @@ func printRun(w io.Writer, r store.Run) {
 				dur = s.FinishedAt.Sub(s.StartedAt).Round(time.Millisecond).String()
 			}
 			fmt.Fprintf(w, "    %d. %-14s %-24s %-10s %s%s\n", s.Index+1, s.ID, s.Uses, s.Status, dur, extra)
+			printCodeActivity(w, s.Calls, s.Logs)
 		}
 	}
 	if len(r.Outputs) > 0 {
