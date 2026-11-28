@@ -20,6 +20,7 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"github.com/tangcent/sagitta/internal/catalog"
 	"github.com/tangcent/sagitta/internal/client"
 	"github.com/tangcent/sagitta/internal/coderun"
 	"github.com/tangcent/sagitta/internal/core"
@@ -47,7 +48,11 @@ Usage:
                                                    with any reusable tools it proposes
   sagitta draft show|test <draft>
   sagitta draft answer <draft> --revision N --text "..."   answer a question or ask for a change
-  sagitta draft recheck <draft> --revision N      check again the sign-ins a draft is waiting for
+  sagitta draft require <draft> --revision N --capability=<name> --reason="..."
+                                                   ask for a capability that is not installed
+  sagitta draft decide <draft> --revision N (--choose <name> | --decline)
+                                                   choose what to install, or decline
+  sagitta draft recheck <draft> --revision N      check again the sign-in or install a draft is waiting for
   sagitta draft register <draft> --revision N     approve and register the reviewed workflow
   sagitta draft list
 
@@ -262,7 +267,8 @@ func serve(g globals, args []string) error {
 			return err
 		}
 	}
-	c := core.New(core.Config{Store: st, Ops: ops.Builtin(), Provider: provider, Grace: *grace, Logf: logger.Printf, TimeZone: localZone(), Code: code})
+	c := core.New(core.Config{Store: st, Ops: ops.Builtin(), Provider: provider, Grace: *grace, Logf: logger.Printf, TimeZone: localZone(), Code: code,
+		Catalog: catalog.Curated(filepath.Join(g.home, "tools"))})
 	if _, err := c.Recover(); err != nil {
 		return err
 	}

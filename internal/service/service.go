@@ -94,6 +94,8 @@ func Handler(c *core.Core) http.Handler {
 	mux.HandleFunc("POST /v1/connections/{name}/check", h.checkConnection)
 	mux.HandleFunc("DELETE /v1/connections/{name}", h.removeConnection)
 	mux.HandleFunc("POST /v1/drafts/{id}/recheck", h.recheckDraft)
+	mux.HandleFunc("POST /v1/drafts/{id}/require", h.requireDraft)
+	mux.HandleFunc("POST /v1/drafts/{id}/decide", h.decideDraft)
 	mux.HandleFunc("GET /v1/drafts", h.listDrafts)
 	mux.HandleFunc("POST /v1/drafts", h.createDraft)
 	mux.HandleFunc("GET /v1/drafts/{id}", h.getDraft)
@@ -419,7 +421,7 @@ func (h *handler) recheckDraft(w http.ResponseWriter, r *http.Request) {
 		write(w, nil, err)
 		return
 	}
-	d, err := h.c.RecheckDraft(r.PathValue("id"), req.Revision)
+	d, err := h.c.RecheckDraftWith(r.PathValue("id"), req.Revision, req.Program)
 	write(w, d, err)
 }
 
@@ -445,6 +447,43 @@ type DraftSubmit struct {
 type DraftAnswer struct {
 	Revision int    `json:"revision"`
 	Text     string `json:"text,omitempty"`
+	// Program is, for a recheck of an install action, where the caller
+	// found the program on its own PATH.
+	Program string `json:"program,omitempty"`
+}
+
+// DraftRequire asks for a missing capability.
+type DraftRequire struct {
+	Revision   int    `json:"revision"`
+	Capability string `json:"capability"`
+	Reason     string `json:"reason"`
+}
+
+// DraftDecide answers a choose or install action for a capability.
+type DraftDecide struct {
+	Revision int    `json:"revision"`
+	Choose   string `json:"choose,omitempty"`
+	Decline  bool   `json:"decline,omitempty"`
+}
+
+func (h *handler) requireDraft(w http.ResponseWriter, r *http.Request) {
+	var req DraftRequire
+	if err := decodeInto(r, &req); err != nil {
+		write(w, nil, err)
+		return
+	}
+	d, err := h.c.RequireCapability(r.PathValue("id"), req.Revision, req.Capability, req.Reason)
+	write(w, d, err)
+}
+
+func (h *handler) decideDraft(w http.ResponseWriter, r *http.Request) {
+	var req DraftDecide
+	if err := decodeInto(r, &req); err != nil {
+		write(w, nil, err)
+		return
+	}
+	d, err := h.c.DecideDraft(r.PathValue("id"), req.Revision, req.Choose, req.Decline)
+	write(w, d, err)
 }
 
 func (h *handler) listDrafts(w http.ResponseWriter, r *http.Request) {

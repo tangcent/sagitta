@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/tangcent/sagitta/internal/catalog"
 	"github.com/tangcent/sagitta/internal/ops"
 	"github.com/tangcent/sagitta/internal/planner"
 	"github.com/tangcent/sagitta/internal/runner"
@@ -34,6 +35,14 @@ type NextAction struct {
 	// Connections lists, for sign_in, each integration to sign in to,
 	// why, and how.
 	Connections []ConnectionNeed `json:"connections,omitempty"`
+	// Install describes, for install, what would be installed, why, and
+	// the commands for each place it can go.
+	Install *InstallNeed `json:"install,omitempty"`
+	// Candidates are, for a choose between installable entries, what each
+	// one is.
+	Candidates []catalog.Summary `json:"candidates,omitempty"`
+	// Decline is the command that declines an installation.
+	Decline string `json:"decline,omitempty"`
 }
 
 // DraftView is the response for every draft operation. Its first five
@@ -164,6 +173,10 @@ type AgentBrief struct {
 	Guide    string        `json:"guide"`
 	Input    planner.Input `json:"input"`
 	Submit   string        `json:"submit"`
+	// Installable lists capabilities Sagitta can offer to install. Ask for
+	// one with Require when the catalog has nothing that covers a need.
+	Installable []catalog.Summary `json:"installable"`
+	Require     string            `json:"require"`
 }
 
 // Brief returns the planning brief for a draft.
@@ -176,8 +189,14 @@ func (c *Core) Brief(id string) (AgentBrief, error) {
 	if err != nil {
 		return AgentBrief{}, err
 	}
-	return AgentBrief{DraftID: d.ID, Revision: d.Revision, Guide: planner.AgentIntro + planner.Guide, Input: in,
-		Submit: fmt.Sprintf("sagitta draft submit %s --revision %d -f <workflow.json> --summary <summary>", d.ID, d.Revision)}, nil
+	b := AgentBrief{DraftID: d.ID, Revision: d.Revision, Guide: planner.AgentIntro + planner.Guide + agentInstallGuide, Input: in,
+		Submit:      fmt.Sprintf("sagitta draft submit %s --revision %d -f <workflow.json> --summary <summary>", d.ID, d.Revision),
+		Require:     fmt.Sprintf("sagitta draft require %s --revision %d --capability=<name or capability> --reason=<why the task needs it>", d.ID, d.Revision),
+		Installable: []catalog.Summary{}}
+	for _, e := range c.installable() {
+		b.Installable = append(b.Installable, e.Summary())
+	}
+	return b, nil
 }
 
 // SubmitDraft accepts a workflow planned outside the service (by an agent
@@ -590,6 +609,12 @@ func (c *Core) requireSignIn(d *store.Draft, review workflow.Review, next int) e
 // review again. If nothing changed, the draft and its revision stay as
 // they were.
 func (c *Core) RecheckDraft(id string, revision int) (DraftView, error) {
+	return c.RecheckDraftWith(id, revision, "")
+}
+
+// RecheckDraftWith is RecheckDraft with a hint for an install action: the
+// path where the caller found the program on its own PATH.
+func (c *Core) RecheckDraftWith(id string, revision int, programHint string) (DraftView, error) {
 	d, err := c.loadDraft(id)
 	if err != nil {
 		return DraftView{}, err
@@ -599,8 +624,11 @@ func (c *Core) RecheckDraft(id string, revision int) (DraftView, error) {
 	}
 	var cur NextAction
 	_ = json.Unmarshal(d.Body.NextAction, &cur)
+	if d.State == store.DraftNeedsInput && cur.Type == "install" {
+		return c.recheckInstall(d, cur, programHint)
+	}
 	if d.State != store.DraftNeedsInput || cur.Type != "sign_in" {
-		return DraftView{}, errf(CodeInvalid, "draft %s is not waiting for a sign-in (state %s, next action %s)", id, d.State, cur.Type)
+		return DraftView{}, errf(CodeInvalid, "draft %s is not waiting for a sign-in or an installation (state %s, next action %s)", id, d.State, cur.Type)
 	}
 	var review workflow.Review
 	if err := json.Unmarshal(d.Body.Review, &review); err != nil {
