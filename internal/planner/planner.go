@@ -183,7 +183,9 @@ A workflow document has this shape:
   - sagitta.readFile(path) returning the file's text: only within the absolute paths in permissions.read_paths.
   - sagitta.op("name@version", input) returning the operation's outputs: only operations in permissions.ops.
   - console.log(...) for the run log.
-  These calls are synchronous; do not use async or await. A call outside the permissions throws. permissions has the optional lists hosts, write_hosts, read_paths and ops; list only what the code needs. A code step times out after 30 seconds unless timeout_seconds says otherwise.
+  These calls are synchronous; do not use async or await. A call outside the permissions throws. permissions has the optional lists hosts, write_hosts, read_paths, ops and connections; list only what the code needs. A code step times out after 30 seconds unless timeout_seconds says otherwise.
+
+  To call an API as the user, list the integration in permissions.connections, for example "connections": ["github"] for GitHub's API at api.github.com. Sagitta adds the user's credential to requests to that integration's host, which must also be in hosts or write_hosts. The code never sees the credential: never put tokens in code, inputs or headers, and never ask the user for one. If the user is not signed in, Sagitta asks them to sign in after the workflow is submitted. Known integrations: github.
 
 ## Reusable tools
 
@@ -197,7 +199,7 @@ When a code step does something general that other tasks would likely need, such
   "inputs": {"<name>": {"type": "string|number|bool|list|object|any", "required": true, "description": "..."}},
   "output_schema": {"type": "object", "properties": {...}},
   "source": "function main(input) { ... }",
-  "permissions": {"hosts": [], "write_hosts": [], "read_paths": [], "ops": []}
+  "permissions": {"hosts": [], "write_hosts": [], "read_paths": [], "ops": [], "connections": []}
 }
 
 The source follows the same rules as a code step. Keep anything specific to one task, such as a particular repository, in the workflow's inputs, not in the tool. A new tool is reviewed and approved together with the workflow that first uses it; refer to it from steps by its bare name, and Sagitta pins the new version.

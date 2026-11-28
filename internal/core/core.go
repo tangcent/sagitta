@@ -504,7 +504,7 @@ func (c *Core) execute(ctx context.Context, run store.Run) {
 	}
 	r := &runner.Runner{
 		Ops:        reg,
-		Code:       c.cfg.Code,
+		Code:       c.codeConfig(),
 		Provider:   c.runtimeRouter(),
 		RetryDelay: 500 * time.Millisecond,
 		Now:        c.now,

@@ -14,8 +14,11 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
+
+	"github.com/tangcent/sagitta/internal/connect"
 )
 
 // The test binary doubles as the worker. With the escape-probe argument it
@@ -336,5 +339,79 @@ func TestHostMatching(t *testing.T) {
 		if got := h.hostDenied(u, "GET") == ""; got != ok {
 			t.Errorf("%s: allowed=%v, want %v", raw, got, ok)
 		}
+	}
+}
+
+// A declared connection's credential goes only to that connection's host,
+// replaces any value the code sets, is dropped on a redirect to another
+// host, and is never visible to the code.
+func TestConnectionCredentials(t *testing.T) {
+	needSandbox(t)
+	var mu sync.Mutex
+	seen := map[string]string{}
+	record := func(name string) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			mu.Lock()
+			seen[name+r.URL.Path] = r.Header.Get("Authorization")
+			mu.Unlock()
+			if r.URL.Path == "/away" {
+				http.Redirect(w, r, r.URL.Query().Get("to"), http.StatusFound)
+				return
+			}
+			w.Write([]byte(`{"ok":true}`))
+		}
+	}
+	other := httptest.NewTLSServer(record("other"))
+	defer other.Close()
+	api := httptest.NewTLSServer(record("api"))
+	defer api.Close()
+	apiHost, otherHost := strings.TrimPrefix(api.URL, "https://"), strings.TrimPrefix(other.URL, "https://")
+	var asked []string
+	cfg := Config{HTTPClient: api.Client(), Credentials: func(_ context.Context, name string) (connect.Credential, error) {
+		asked = append(asked, name)
+		return connect.Credential{Name: name, Host: apiHost, Header: "Authorization", Value: "Bearer s3cret"}, nil
+	}}
+	p := Permissions{Hosts: []string{apiHost, otherHost}, Connections: []string{"github"}}
+	src := `
+function main(input) {
+  const a = sagitta.fetch(input.api + "/data", {headers: {"Authorization": "Bearer mine"}});
+  const b = sagitta.fetch(input.other + "/data");
+  const c = sagitta.fetch(input.api + "/away?to=" + encodeURIComponent(input.other + "/landed"));
+  return {seen: JSON.stringify([a, b, c])};
+}`
+	r, err := run(t, cfg, src, map[string]string{"api": api.URL, "other": other.URL}, p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(r.Output), "s3cret") {
+		t.Fatalf("the code saw the credential: %s", r.Output)
+	}
+	want := map[string]string{"api/data": "Bearer s3cret", "other/data": "", "api/away": "Bearer s3cret", "other/landed": ""}
+	for k, v := range want {
+		if seen[k] != v {
+			t.Fatalf("%s got Authorization %q, want %q (all: %v)", k, seen[k], v, seen)
+		}
+	}
+	if len(asked) != 1 || r.Calls[0].Connection != "github" || r.Calls[1].Connection != "" {
+		t.Fatalf("asked %v, calls %+v", asked, r.Calls)
+	}
+	for _, c := range r.Calls {
+		if strings.Contains(fmt.Sprint(c), "s3cret") {
+			t.Fatalf("call record holds the credential: %+v", c)
+		}
+	}
+
+	// Not signed in: the step fails before the code starts.
+	cfg.Credentials = func(context.Context, string) (connect.Credential, error) {
+		return connect.Credential{}, errors.New("you are not signed in to GitHub")
+	}
+	r, err = run(t, cfg, `function main(i) { sagitta.fetch(i.api + "/data"); return {}; }`, map[string]string{"api": api.URL}, p)
+	if err == nil || !strings.Contains(err.Error(), "connection github: you are not signed in") || len(r.Calls) != 0 {
+		t.Fatalf("missing connection: %v, calls %+v", err, r.Calls)
+	}
+
+	// Only catalog integrations can be declared.
+	if err := (Permissions{Connections: []string{"gitlab"}}).Validate(); err == nil || !strings.Contains(err.Error(), "not a known integration") {
+		t.Fatalf("unknown connection: %v", err)
 	}
 }

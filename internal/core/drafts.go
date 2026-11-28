@@ -24,13 +24,16 @@ const planTimeout = 5 * time.Minute
 
 // NextAction tells a caller what to do with a draft next.
 type NextAction struct {
-	// Type is install, choose, sign_in, review or none.
+	// Type is plan, install, choose, sign_in, review or none.
 	Type    string   `json:"type"`
 	Message string   `json:"message"`
 	Options []string `json:"options,omitempty"`
 	URL     string   `json:"url,omitempty"`
 	// Call is the CLI command that submits the answer.
 	Call string `json:"call,omitempty"`
+	// Connections lists, for sign_in, each integration to sign in to,
+	// why, and how.
+	Connections []ConnectionNeed `json:"connections,omitempty"`
 }
 
 // DraftView is the response for every draft operation. Its first five
@@ -217,6 +220,9 @@ func (c *Core) SubmitDraft(id string, revision int, def workflow.Definition, sum
 	d.Body.NextAction, _ = json.Marshal(NextAction{Type: "review",
 		Message: "Review the trigger, steps and effects. Register to approve this version, test it first, or submit a revised workflow.",
 		Call:    fmt.Sprintf("sagitta draft register %s --revision %d", d.ID, next)})
+	if err := c.requireSignIn(&d, review, next); err != nil {
+		return DraftView{}, err
+	}
 	if err := c.cfg.Store.UpdateDraft(&d, revision); err != nil {
 		if errors.Is(err, store.ErrStale) {
 			return DraftView{}, c.staleErr(id)
@@ -313,6 +319,9 @@ func (c *Core) planDraft(ctx context.Context, d store.Draft) (DraftView, error) 
 		setAction(NextAction{Type: "review",
 			Message: "Review the trigger, steps and effects. Register to approve this version, test it first, or answer with a change.",
 			Call:    fmt.Sprintf("sagitta draft register %s --revision %d", d.ID, next)})
+		if err := c.requireSignIn(&d, review, next); err != nil {
+			return DraftView{}, err
+		}
 	}
 	usage := "unknown"
 	if res.Usage.UsageComplete {
@@ -437,6 +446,24 @@ func (c *Core) RegisterDraft(id string, revision int) (DraftView, *RegisterResul
 	if err := json.Unmarshal(d.Body.Definition, &def); err != nil {
 		return DraftView{}, nil, err
 	}
+	var review workflow.Review
+	_ = json.Unmarshal(d.Body.Review, &review)
+	blocked := d
+	if err := c.requireSignIn(&blocked, review, revision+1); err != nil {
+		return DraftView{}, nil, err
+	}
+	if blocked.State == store.DraftNeedsInput {
+		// A connection was removed or stopped working after review.
+		blocked.UpdatedAt = c.now()
+		if err := c.cfg.Store.UpdateDraft(&blocked, revision); err != nil {
+			if errors.Is(err, store.ErrStale) {
+				return DraftView{}, nil, c.staleErr(id)
+			}
+			return DraftView{}, nil, err
+		}
+		v := viewDraft(blocked)
+		return v, nil, &Error{Code: CodeSignIn, Message: v.NextAction.Message, Current: v}
+	}
 	// Claim the draft first so two clients cannot both register it.
 	claimed := d
 	claimed.State, claimed.UpdatedAt = store.DraftRegistered, c.now()
@@ -492,7 +519,7 @@ func (c *Core) TestDraft(ctx context.Context, id string) (runner.Result, error) 
 	if err != nil {
 		return runner.Result{}, err
 	}
-	r := &runner.Runner{Ops: reg, Code: c.cfg.Code, Provider: c.runtimeRouter(), RetryDelay: 500 * time.Millisecond, Now: c.now}
+	r := &runner.Runner{Ops: reg, Code: c.codeConfig(), Provider: c.runtimeRouter(), RetryDelay: 500 * time.Millisecond, Now: c.now}
 	res := r.Run(ctx, def, map[string]any{})
 	res.State = nil
 	return res, nil
@@ -536,4 +563,77 @@ func (c *Core) publishDraftTools(d store.Draft) error {
 		}
 	}
 	return nil
+}
+
+// CodeSignIn is returned when a draft cannot be registered until the user
+// signs in to a connection it uses.
+const CodeSignIn = "sign_in_required"
+
+// requireSignIn checks the connections a reviewed workflow uses. If any is
+// not signed in, the draft needs input with a sign_in action at revision
+// next instead of the review action already set.
+func (c *Core) requireSignIn(d *store.Draft, review workflow.Review, next int) error {
+	if len(review.Connections) == 0 {
+		return nil
+	}
+	needs, err := c.connectionNeeds(context.Background(), review.Connections)
+	if err != nil || len(needs) == 0 {
+		return err
+	}
+	d.State = store.DraftNeedsInput
+	d.Body.NextAction, _ = json.Marshal(signInAction(d.ID, next, needs))
+	return nil
+}
+
+// RecheckDraft checks again the connections a draft is waiting for, after
+// the user has signed in. When all are signed in the draft is ready for
+// review again. If nothing changed, the draft and its revision stay as
+// they were.
+func (c *Core) RecheckDraft(id string, revision int) (DraftView, error) {
+	d, err := c.loadDraft(id)
+	if err != nil {
+		return DraftView{}, err
+	}
+	if d.Revision != revision {
+		return DraftView{}, c.staleErr(id)
+	}
+	var cur NextAction
+	_ = json.Unmarshal(d.Body.NextAction, &cur)
+	if d.State != store.DraftNeedsInput || cur.Type != "sign_in" {
+		return DraftView{}, errf(CodeInvalid, "draft %s is not waiting for a sign-in (state %s, next action %s)", id, d.State, cur.Type)
+	}
+	var review workflow.Review
+	if err := json.Unmarshal(d.Body.Review, &review); err != nil {
+		return DraftView{}, err
+	}
+	next := revision + 1
+	d.State = store.DraftReadyForReview
+	d.Body.NextAction, _ = json.Marshal(NextAction{Type: "review",
+		Message: "Signed in. Review the trigger, steps and effects. Register to approve this version, test it first, or submit a revised workflow.",
+		Call:    fmt.Sprintf("sagitta draft register %s --revision %d", d.ID, next)})
+	if err := c.requireSignIn(&d, review, next); err != nil {
+		return DraftView{}, err
+	}
+	if d.State == store.DraftNeedsInput {
+		var now NextAction
+		_ = json.Unmarshal(d.Body.NextAction, &now)
+		if sameNeeds(now.Connections, cur.Connections) {
+			return c.GetDraft(id)
+		}
+	}
+	d.UpdatedAt = c.now()
+	if err := c.cfg.Store.UpdateDraft(&d, revision); err != nil {
+		if errors.Is(err, store.ErrStale) {
+			return DraftView{}, c.staleErr(id)
+		}
+		return DraftView{}, err
+	}
+	c.cfg.Logf("draft %s: connections rechecked (%s)", d.ID, d.State)
+	return viewDraft(d), nil
+}
+
+func sameNeeds(a, b []ConnectionNeed) bool {
+	x, _ := json.Marshal(a)
+	y, _ := json.Marshal(b)
+	return string(x) == string(y)
 }

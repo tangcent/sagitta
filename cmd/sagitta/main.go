@@ -46,6 +46,7 @@ Usage:
                                                    with any reusable tools it proposes
   sagitta draft show|test <draft>
   sagitta draft answer <draft> --revision N --text "..."   answer a question or ask for a change
+  sagitta draft recheck <draft> --revision N      check again the sign-ins a draft is waiting for
   sagitta draft register <draft> --revision N     approve and register the reviewed workflow
   sagitta draft list
 
@@ -54,6 +55,9 @@ Usage:
   sagitta provider list|remove <name>
   sagitta source add <name> --fixture file.json [--description "..."]
   sagitta source list|remove <name>
+  sagitta connection set <name> --key-ref env:NAME|keychain:SERVICE [--host H]
+                                                   sign in to an integration (github) by credential reference
+  sagitta connection list|check|remove <name>
 
   sagitta tool review|create -f tool.json         check, or publish and approve, a reusable tool version
   sagitta tool list
@@ -173,6 +177,8 @@ func main() {
 		err = providerCmd(g, rest)
 	case "source", "sources":
 		err = sourceCmd(g, rest)
+	case "connection", "connections":
+		err = connectionCmd(g, rest)
 	default:
 		err = fmt.Errorf("unknown command %q; run `sagitta help`", cmd)
 	}

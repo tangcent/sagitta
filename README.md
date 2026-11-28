@@ -2,7 +2,7 @@
 
 Sagitta is a local-first automation project for turning natural-language requests into inspectable workflows. An LLM helps work out the steps when you create or change a task. A background service then runs the saved workflow when its trigger fires.
 
-**Status** — Early implementation. Stages 1 to 3 of the [implementation plan](docs/implementation-plan.md) work from the CLI: plan a task from plain words in your agent session, review and register it, and let the background service run it on schedule. Workflows can include reviewed, sandboxed JavaScript and reuse versioned tools. Integrations with credentials and the other entry points described below are still design.
+**Status** — Early implementation. Stages 1 to 3 of the [implementation plan](docs/implementation-plan.md) work from the CLI: plan a task from plain words in your agent session, review and register it, and let the background service run it on schedule. Workflows can include reviewed, sandboxed JavaScript and reuse versioned tools. Workflows can call GitHub with your credential, which Sagitta keeps by reference and never shows the code. The MCP server, other integrations and the other entry points described below are still design.
 
 ## Install
 

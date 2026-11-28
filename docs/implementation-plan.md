@@ -1,6 +1,6 @@
 # Sagitta implementation plan
 
-Stage 3 is complete; stage 4 comes next. The first milestone is a macOS CLI that turns a natural-language request into a reviewable workflow, saves an approved version, and runs it on schedule after the CLI exits. The runner measures model calls and token usage so we can verify the benefit of planning up front.
+Sagitta is in stage 4. The first milestone is a macOS CLI that turns a natural-language request into a reviewable workflow, saves an approved version, and runs it on schedule after the CLI exits. The runner measures model calls and token usage so we can verify the benefit of planning up front.
 
 ## Current status
 
@@ -62,6 +62,22 @@ Decisions made while implementing:
 - Failing checks are remembered per head commit, so each failing commit is reported once.
 - The example's GitHub requests are unauthenticated, which works only for public repositories and the low anonymous rate limit. Credentials for integrations come with stage 4.
 - Limits: 30 s per step by default, after which the worker is killed; 256 KiB of code; 1 MiB of output; 5 MiB per fetched response or read file; 1,000 host calls. Memory is limited only softly (`GOMEMLIMIT=256MiB`); macOS does not enforce a hard address-space limit.
+
+**Stage 4 — integrations and agent entry points (in progress)**
+
+- Connections are in place ([internal/connect](../internal/connect)). A connection is the user's sign-in to one integration from a small curated catalog, which has GitHub so far. It stores where the credential lives (`env:NAME` or `keychain:SERVICE`), never the credential: `sagitta connection set github --key-ref keychain:sagitta-github` saves the reference and checks the credential with the integration. `connection list|check|remove` show, verify and revoke it.
+- A code step or tool lists the integrations it uses in `permissions.connections`. The service adds the credential to that step's requests to the integration's host, replacing any value the code set, and removes it on a redirect to another host. The code never sees it, and run records name the connection, not the credential. Review shows each use.
+- A draft whose workflow uses a connection that is not signed in waits in `needs_input` with a `sign_in` action. The action lists each connection, why it is not signed in (not set up, refused by the integration, or credential not found), where to create the credential, and the commands that store and connect it. After the user signs in, `sagitta draft recheck <draft> --revision N` checks again and moves the same draft back to review. Registration checks again too, so a connection removed after review sends the draft back to `sign_in`. Runs whose connection was removed fail before the code starts, with the reason.
+- The CI-merge example now uses the GitHub connection, so it works with private repositories. Tests cover the whole loop against the fake GitHub, which requires the token: waiting for a sign-in, a refused token, a stale recheck, signing out after review, a run that sends the token without the run record holding it, and a run after sign-out.
+- Next: the stdio MCP server and the Sagitta skill, so an agent can carry a draft through these actions from either integration.
+
+Decisions made while implementing:
+
+- A connection is signed in by credential reference, which is the shape stage 2 uses for model providers. An OAuth flow needs an app registered with each integration, which this does not yet have. It can be added later behind the same `sign_in` action without changing workflows.
+- The check is one GET to an integration endpoint that needs the credential (`/user` for GitHub). A 401 or 403 means the integration refused the credential; anything else, including a missing reference, counts as unavailable. Checks never follow redirects.
+- Rechecking a draft whose connections are unchanged does not change its revision, so a polling client does not invalidate its own revision.
+- Drafts require their connections before registration. `task create`, which registers a workflow directly, does not, and its runs fail with the reason until the user signs in.
+- A connection may name another host (`--host`), for GitHub Enterprise and for the tests' fake GitHub. The credential is sent only to that host.
 
 ## First workflow
 

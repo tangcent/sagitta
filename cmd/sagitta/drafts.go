@@ -25,7 +25,7 @@ import (
 
 func draftCmd(g globals, args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: sagitta draft create|show|list|answer|brief|submit|register|test")
+		return errors.New("usage: sagitta draft create|show|list|answer|brief|submit|recheck|register|test")
 	}
 	c := client.New(g.socket())
 	sub := args[0]
@@ -131,6 +131,15 @@ func draftCmd(g globals, args []string) error {
 			return e
 		}
 		raw, err = c.Do("POST", "/v1/drafts/"+id+"/answer", nil, service.DraftAnswer{Revision: *revision, Text: *text}, &d)
+	case "recheck":
+		id, e := one()
+		if e != nil {
+			return e
+		}
+		if e := needRevision(); e != nil {
+			return e
+		}
+		raw, err = c.Do("POST", "/v1/drafts/"+id+"/recheck", nil, service.DraftAnswer{Revision: *revision}, &d)
 	case "register":
 		id, e := one()
 		if e != nil {
@@ -141,6 +150,15 @@ func draftCmd(g globals, args []string) error {
 		}
 		var res service.RegisterResponse
 		raw, err = c.Do("POST", "/v1/drafts/"+id+"/register", nil, service.DraftAnswer{Revision: *revision}, &res)
+		var ce *core.Error
+		if errors.As(err, &ce) && ce.Code == core.CodeSignIn && ce.Current != nil && !g.json {
+			// A connection stopped working after review: show the sign-in
+			// steps the draft now waits for.
+			var cur core.DraftView
+			if b, e := json.Marshal(ce.Current); e == nil && json.Unmarshal(b, &cur) == nil {
+				printDraft(os.Stderr, cur)
+			}
+		}
 		if err != nil {
 			return staleHint(err)
 		}
@@ -234,6 +252,16 @@ func printDraft(w io.Writer, d core.DraftView) {
 	fmt.Fprintln(w)
 	for _, o := range a.Options {
 		fmt.Fprintf(w, "    - %s\n", o)
+	}
+	for _, n := range a.Connections {
+		fmt.Fprintf(w, "    - %s: %s\n", n.Title, n.Reason)
+		fmt.Fprintf(w, "      create the credential: %s\n", n.SetupURL)
+		if n.Help != "" {
+			fmt.Fprintf(w, "      %s\n", n.Help)
+		}
+		for _, cmd := range n.Setup {
+			fmt.Fprintf(w, "      then: %s\n", cmd)
+		}
 	}
 	if a.Call != "" {
 		fmt.Fprintf(w, "  run: %s\n", a.Call)
@@ -409,4 +437,75 @@ func localZone() string {
 		}
 	}
 	return "UTC"
+}
+
+func connectionCmd(g globals, args []string) error {
+	if len(args) == 0 {
+		return errors.New("usage: sagitta connection list|set|check|remove")
+	}
+	c := client.New(g.socket())
+	sub := args[0]
+	fs := flag.NewFlagSet("connection "+sub, flag.ContinueOnError)
+	keyRef := fs.String("key-ref", "", "where the credential lives: env:NAME or keychain:SERVICE")
+	host := fs.String("host", "", "the integration's API host, if not the default (for example a GitHub Enterprise server)")
+	pos, err := parseFlags(fs, args[1:])
+	if err != nil {
+		return err
+	}
+	if sub == "list" {
+		var cs []core.ConnectionView
+		raw, err := c.Do("GET", "/v1/connections", nil, nil, &cs)
+		if err != nil {
+			return err
+		}
+		return emitRaw(g, raw, func(w io.Writer) {
+			tw := tabwriter.NewWriter(w, 0, 2, 2, ' ', 0)
+			fmt.Fprintln(tw, "NAME\tTITLE\tHOST\tCREDENTIAL")
+			for _, v := range cs {
+				ref := v.KeyRef
+				if ref == "" {
+					ref = "(not set up)"
+				}
+				fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", v.Name, v.Title, v.Host, ref)
+			}
+			tw.Flush()
+		})
+	}
+	if len(pos) != 1 {
+		return fmt.Errorf("usage: sagitta connection %s <name>", sub)
+	}
+	name := url.PathEscape(pos[0])
+	var v core.ConnectionView
+	var raw json.RawMessage
+	switch sub {
+	case "set":
+		if *keyRef == "" {
+			return errors.New("--key-ref is required: env:NAME or keychain:SERVICE (store the credential with `security add-generic-password -s SERVICE -a sagitta -w`)")
+		}
+		raw, err = c.Do("PUT", "/v1/connections/"+name, nil, core.ConnectionConfig{KeyRef: *keyRef, Host: *host}, &v)
+	case "check":
+		raw, err = c.Do("POST", "/v1/connections/"+name+"/check", nil, nil, &v)
+	case "remove":
+		raw, err = c.Do("DELETE", "/v1/connections/"+name, nil, nil, nil)
+		if err != nil {
+			return err
+		}
+		return emitRaw(g, raw, func(w io.Writer) {
+			fmt.Fprintf(w, "Signed out of %s. Tasks that use it fail before their code runs until you set it up again.\n", pos[0])
+		})
+	default:
+		return fmt.Errorf("unknown connection command %q", sub)
+	}
+	if err != nil {
+		return err
+	}
+	return emitRaw(g, raw, func(w io.Writer) {
+		fmt.Fprintf(w, "%s (%s) on %s: %s\n", v.Title, v.Name, v.Host, v.Status)
+		if v.Reason != "" {
+			fmt.Fprintf(w, "  %s\n", v.Reason)
+		}
+		if v.Status != core.ConnSignedIn {
+			fmt.Fprintf(w, "  create the credential: %s\n", v.SetupURL)
+		}
+	})
 }

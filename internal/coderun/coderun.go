@@ -26,6 +26,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/tangcent/sagitta/internal/connect"
 )
 
 // Limits on what a code step may send and receive.
@@ -62,6 +64,10 @@ type Permissions struct {
 	// Listing an operation allows it with any input; its own effect is
 	// shown at review.
 	Ops []string `json:"ops,omitempty"`
+	// Connections are integrations ("github") whose credential the
+	// service adds to requests to that connection's host. The code never
+	// sees the credential, and the host must still be declared above.
+	Connections []string `json:"connections,omitempty"`
 }
 
 var (
@@ -86,6 +92,15 @@ func (p Permissions) Validate() error {
 		if !opPattern.MatchString(o) {
 			problems = append(problems, fmt.Sprintf("op %q must be written name@version", o))
 		}
+	}
+	seen := map[string]bool{}
+	for _, c := range p.Connections {
+		if err := connect.CheckName(c); err != nil {
+			problems = append(problems, err.Error())
+		} else if seen[c] {
+			problems = append(problems, fmt.Sprintf("connection %q is listed twice", c))
+		}
+		seen[c] = true
 	}
 	if len(problems) > 0 {
 		return errors.New(strings.Join(problems, "; "))
@@ -116,6 +131,10 @@ type Config struct {
 	Timeout    time.Duration
 	HTTPClient *http.Client
 	Ops        OpCaller
+	// Credentials resolves a declared connection. A step that declares a
+	// connection fails before it starts when this is nil or returns an
+	// error, so it never runs half signed in.
+	Credentials func(ctx context.Context, name string) (connect.Credential, error)
 }
 
 // Call records one host call the code made.
@@ -128,6 +147,8 @@ type Call struct {
 	Error      string `json:"error,omitempty"`
 	Status     int    `json:"status,omitempty"`
 	DurationMS int64  `json:"duration_ms"`
+	// Connection names the connection whose credential was sent.
+	Connection string `json:"connection,omitempty"`
 }
 
 // Result is what a code step did.
@@ -200,6 +221,18 @@ func Run(ctx context.Context, cfg Config, job Job) (Result, error) {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
+	var creds []connect.Credential
+	for _, name := range job.Permissions.Connections {
+		if cfg.Credentials == nil {
+			return res, fmt.Errorf("connection %s: no connections are available here", name)
+		}
+		cr, err := cfg.Credentials(ctx, name)
+		if err != nil {
+			return res, fmt.Errorf("connection %s: %w", name, err)
+		}
+		creds = append(creds, cr)
+	}
+
 	cmd, err := sandboxed(ctx, cfg.Executable, cfg.Args)
 	if err != nil {
 		return res, err
@@ -220,7 +253,7 @@ func Run(ctx context.Context, cfg Config, job Job) (Result, error) {
 	if err := cmd.Start(); err != nil {
 		return res, fmt.Errorf("start code worker: %w", err)
 	}
-	h := &host{cfg: cfg, perms: job.Permissions, res: &res}
+	h := &host{cfg: cfg, perms: job.Permissions, res: &res, creds: creds}
 	runErr := h.serve(ctx, json.NewEncoder(stdin), json.NewDecoder(stdout), job)
 	_ = stdin.Close()
 	waitErr := cmd.Wait()
@@ -245,6 +278,7 @@ type host struct {
 	perms Permissions
 	res   *Result
 	calls int
+	creds []connect.Credential
 }
 
 func (h *host) serve(ctx context.Context, enc *json.Encoder, dec *json.Decoder, job Job) error {
@@ -340,7 +374,7 @@ func (h *host) call(ctx context.Context, kind string, args json.RawMessage) (jso
 		if reason := h.hostDenied(u, a.Method); reason != "" {
 			return nil, deny("%s", reason)
 		}
-		v, status, err := h.fetch(ctx, u, a.Method, a.Headers, a.Body, deny)
+		v, status, err := h.fetch(ctx, u, a.Method, a.Headers, a.Body, deny, &rec)
 		rec.Status = status
 		if err != nil {
 			if rec.Denied {
@@ -444,7 +478,19 @@ func (h *host) hostDenied(u *url.URL, method string) string {
 	return fmt.Sprintf("host %s is not in this step's permissions", u.Host)
 }
 
-func (h *host) fetch(ctx context.Context, u *url.URL, method string, headers map[string]string, body *string, deny func(string, ...any) error) (json.RawMessage, int, error) {
+// credentialFor returns the connection credential for a URL's host, if any.
+func (h *host) credentialFor(u *url.URL) *connect.Credential {
+	for i, c := range h.creds {
+		ch, cp, hasPort := strings.Cut(c.Host, ":")
+		port := u.Port()
+		if strings.EqualFold(u.Hostname(), ch) && ((!hasPort && (port == "" || port == "443")) || (hasPort && cp == port)) {
+			return &h.creds[i]
+		}
+	}
+	return nil
+}
+
+func (h *host) fetch(ctx context.Context, u *url.URL, method string, headers map[string]string, body *string, deny func(string, ...any) error, rec *Call) (json.RawMessage, int, error) {
 	var rd io.Reader
 	if body != nil {
 		rd = strings.NewReader(*body)
@@ -455,6 +501,12 @@ func (h *host) fetch(ctx context.Context, u *url.URL, method string, headers map
 	}
 	for k, v := range headers {
 		req.Header.Set(k, v)
+	}
+	if cr := h.credentialFor(u); cr != nil {
+		// Replaces any value the code set, so the code cannot choose what
+		// is sent under the connection's header.
+		req.Header.Set(cr.Header, cr.Value)
+		rec.Connection = cr.Name
 	}
 	base := h.cfg.HTTPClient
 	if base == nil {
@@ -469,6 +521,14 @@ func (h *host) fetch(ctx context.Context, u *url.URL, method string, headers map
 		if reason := h.hostDenied(r.URL, r.Method); reason != "" {
 			redirectDenied = deny("redirect to %s: %s", r.URL.Redacted(), reason)
 			return redirectDenied
+		}
+		// Send a connection's credential only to its own host. Go keeps
+		// custom headers on a redirect to another host, so remove it.
+		for _, c := range h.creds {
+			r.Header.Del(c.Header)
+		}
+		if cr := h.credentialFor(r.URL); cr != nil {
+			r.Header.Set(cr.Header, cr.Value)
 		}
 		return nil
 	}
