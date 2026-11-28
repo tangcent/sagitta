@@ -14,8 +14,9 @@ import (
 	"github.com/tangcent/sagitta/internal/workflow"
 )
 
-// registry returns the operation catalog: built-in operations plus every
-// published tool version. It is rebuilt after a tool is published.
+// registry returns the operation catalog: built-in operations, the tools
+// of every registered MCP server version, and every published tool
+// version. It is rebuilt after a tool is published.
 func (c *Core) registry() (*ops.Registry, error) {
 	c.tmu.Lock()
 	defer c.tmu.Unlock()
@@ -34,7 +35,11 @@ func (c *Core) registry() (*ops.Registry, error) {
 		}
 		vs = append(vs, tools.Version{Def: d, Version: r.Version, Hash: r.Hash, ApprovedBy: r.ApprovedBy})
 	}
-	c.reg = tools.Extend(c.cfg.Ops, vs)
+	base, err := c.withMCPServers(c.cfg.Ops)
+	if err != nil {
+		return nil, err
+	}
+	c.reg = tools.Extend(base, vs)
 	return c.reg, nil
 }
 

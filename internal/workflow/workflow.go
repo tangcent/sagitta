@@ -152,6 +152,24 @@ type OpSpec struct {
 	// Tool is set for reusable tools: approved, versioned code with its
 	// own permissions, run in the isolated code runtime.
 	Tool *ToolInfo `json:"tool,omitempty"`
+	// MCP is set for a tool on a registered MCP server.
+	MCP *MCPInfo `json:"mcp,omitempty"`
+}
+
+// MCPInfo describes an MCP server tool in the catalog.
+type MCPInfo struct {
+	Server        string `json:"server"`
+	ServerVersion int    `json:"server_version"`
+	// Command is how the service starts the server, shown at review: it
+	// runs as the user, outside the code sandbox.
+	Command string `json:"command"`
+	Tool    string `json:"tool"`
+	// ReadOnlyHint and DestructiveHint are the server's own claims.
+	ReadOnlyHint    bool `json:"read_only_hint,omitempty"`
+	DestructiveHint bool `json:"destructive_hint,omitempty"`
+	// Removed is set once the user removed the server: new workflows
+	// cannot use it and runs that pin it fail.
+	Removed bool `json:"removed,omitempty"`
 }
 
 // ToolInfo describes what a reusable tool version may reach.
@@ -323,6 +341,10 @@ func Validate(d Definition, cat Catalog) (Definition, error) {
 			spec, ok := cat.Lookup(name, ver)
 			if !ok {
 				fail("%s: unknown operation %q", where, s.Op)
+				break
+			}
+			if spec.MCP != nil && spec.MCP.Removed {
+				fail("%s: %s is a tool of MCP server %s, which was removed; add the server again with `sagitta mcp-server add`", where, s.Op, spec.MCP.Server)
 				break
 			}
 			s.Op = spec.Ref()
@@ -564,6 +586,17 @@ func BuildReview(d Definition, cat Catalog) Review {
 					detail += " " + string(p)
 				}
 				r.Effects = append(r.Effects, fmt.Sprintf("%s (%s): %s", s.ID, spec.Effect, detail))
+			}
+			if spec.MCP != nil {
+				rs.Kind = "mcp"
+				claim := "the server marks it as changing things"
+				if spec.MCP.ReadOnlyHint {
+					claim = "the server marks it read-only"
+				}
+				if spec.MCP.DestructiveHint {
+					claim = "the server marks it destructive"
+				}
+				r.Effects = append(r.Effects, fmt.Sprintf("%s (%s): starts MCP server %s v%d (%s) as you, outside the code sandbox, and calls its tool %q; %s", s.ID, spec.Effect, spec.MCP.Server, spec.MCP.ServerVersion, spec.MCP.Command, spec.MCP.Tool, claim))
 			}
 			if spec.Tool != nil {
 				rs.Kind = "tool"

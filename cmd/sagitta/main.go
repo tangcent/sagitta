@@ -60,6 +60,11 @@ Usage:
                                                    sign in to an integration (github) by credential reference
   sagitta connection list|check|remove <name>
 
+  sagitta mcp-server review|add <name> [--env NAME=env:VAR|keychain:SERVICE ...] -- <command> [args...]
+                                                   register an MCP server whose tools workflows can call
+  sagitta mcp-server list
+  sagitta mcp-server show|refresh|remove <name>
+
   sagitta mcp                                     serve the Sagitta MCP server on stdio, for agent clients
   sagitta install skills [--dir DIR] [--print]    install the Sagitta skill for agent clients
   sagitta install mcp                             show how to add the MCP server to agent clients
@@ -115,12 +120,18 @@ func defaultHome() string {
 	return filepath.Join(home, ".local", "share", "sagitta")
 }
 
-// splitGlobals pulls --home and --json out of args wherever they appear.
+// splitGlobals pulls --home and --json out of args wherever they appear
+// before "--". Arguments after "--" (such as an MCP server's own command
+// line) are passed on untouched.
 func splitGlobals(args []string) (globals, []string, error) {
 	g := globals{home: defaultHome()}
 	var rest []string
 	for i := 0; i < len(args); i++ {
 		a := args[i]
+		if a == "--" {
+			rest = append(rest, args[i:]...)
+			break
+		}
 		switch {
 		case a == "--json" || a == "-json":
 			g.json = true
@@ -186,6 +197,8 @@ func main() {
 		err = connectionCmd(g, rest)
 	case "mcp":
 		err = mcpCmd(g, rest)
+	case "mcp-server", "mcp-servers":
+		err = mcpServerCmd(g, rest)
 	case "install":
 		err = installCmd(g, rest)
 	default:

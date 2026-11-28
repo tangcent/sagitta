@@ -204,6 +204,10 @@ When a code step does something general that other tasks would likely need, such
 
 The source follows the same rules as a code step. Keep anything specific to one task, such as a particular repository, in the workflow's inputs, not in the tool. A new tool is reviewed and approved together with the workflow that first uses it; refer to it from steps by its bare name, and Sagitta pins the new version.
 
+## MCP tools
+
+Catalog entries with an "mcp" field are tools on MCP servers the user registered, named "mcp.<server>.<tool>@<version>". Call them like any operation. Their inputs are the tool's top-level arguments; their outputs are "result" (the tool's structured result, or its text parsed as JSON when possible), "text" (the text it returned) and any top-level fields of its declared output. Their effect follows the server's own read-only claim, so treat a write effect as real. Prefer a built-in operation or a small code step when either covers the need equally well, because an MCP server runs outside the code sandbox.
+
 ## Rules
 
 - Use only operations in the catalog and only sources listed in the input. Use a source's path exactly as given. If the request needs a source or capability that is not available, ask the user, offering the available sources.

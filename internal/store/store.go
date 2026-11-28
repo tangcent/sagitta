@@ -170,6 +170,19 @@ var migrations = []string{
 		created_at INTEGER NOT NULL,
 		PRIMARY KEY (name, version)
 	);`,
+	`CREATE TABLE mcp_server_versions (
+		name TEXT NOT NULL,
+		version INTEGER NOT NULL,
+		config_json TEXT NOT NULL,
+		content_hash TEXT NOT NULL,
+		approved_by TEXT NOT NULL,
+		created_at INTEGER NOT NULL,
+		PRIMARY KEY (name, version)
+	);
+	CREATE TABLE mcp_servers_removed (
+		name TEXT PRIMARY KEY,
+		removed_at INTEGER NOT NULL
+	);`,
 }
 
 // Open opens (creating if needed) the database at path and applies

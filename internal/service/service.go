@@ -83,6 +83,12 @@ func Handler(c *core.Core) http.Handler {
 	mux.HandleFunc("GET /v1/sources", h.listSources)
 	mux.HandleFunc("PUT /v1/sources/{name}", h.addSource)
 	mux.HandleFunc("DELETE /v1/sources/{name}", h.removeSource)
+	mux.HandleFunc("GET /v1/mcp-servers", h.listMCPServers)
+	mux.HandleFunc("POST /v1/mcp-servers/review", h.reviewMCPServer)
+	mux.HandleFunc("PUT /v1/mcp-servers/{name}", h.addMCPServer)
+	mux.HandleFunc("GET /v1/mcp-servers/{name}", h.getMCPServer)
+	mux.HandleFunc("POST /v1/mcp-servers/{name}/refresh", h.refreshMCPServer)
+	mux.HandleFunc("DELETE /v1/mcp-servers/{name}", h.removeMCPServer)
 	mux.HandleFunc("GET /v1/connections", h.listConnections)
 	mux.HandleFunc("PUT /v1/connections/{name}", h.setConnection)
 	mux.HandleFunc("POST /v1/connections/{name}/check", h.checkConnection)
@@ -338,6 +344,47 @@ func (h *handler) addSource(w http.ResponseWriter, r *http.Request) {
 func (h *handler) removeSource(w http.ResponseWriter, r *http.Request) {
 	ss, err := h.c.RemoveSource(r.PathValue("name"))
 	write(w, ss, err)
+}
+
+func (h *handler) listMCPServers(w http.ResponseWriter, r *http.Request) {
+	ss, err := h.c.ListMCPServers()
+	write(w, ss, err)
+}
+
+func (h *handler) reviewMCPServer(w http.ResponseWriter, r *http.Request) {
+	var cfg core.MCPServerConfig
+	if err := decodeInto(r, &cfg); err != nil {
+		write(w, nil, err)
+		return
+	}
+	v, err := h.c.ReviewMCPServer(r.Context(), cfg)
+	write(w, v, err)
+}
+
+func (h *handler) addMCPServer(w http.ResponseWriter, r *http.Request) {
+	var cfg core.MCPServerConfig
+	if err := decodeInto(r, &cfg); err != nil {
+		write(w, nil, err)
+		return
+	}
+	cfg.Name = r.PathValue("name")
+	v, err := h.c.AddMCPServer(r.Context(), cfg, "cli")
+	write(w, v, err)
+}
+
+func (h *handler) getMCPServer(w http.ResponseWriter, r *http.Request) {
+	v, err := h.c.GetMCPServer(r.PathValue("name"))
+	write(w, v, err)
+}
+
+func (h *handler) refreshMCPServer(w http.ResponseWriter, r *http.Request) {
+	v, err := h.c.RefreshMCPServer(r.Context(), r.PathValue("name"), "cli")
+	write(w, v, err)
+}
+
+func (h *handler) removeMCPServer(w http.ResponseWriter, r *http.Request) {
+	err := h.c.RemoveMCPServer(r.PathValue("name"))
+	write(w, map[string]bool{"removed": err == nil}, err)
 }
 
 func (h *handler) listConnections(w http.ResponseWriter, r *http.Request) {
