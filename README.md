@@ -2,7 +2,7 @@
 
 Sagitta is a local-first automation project for turning natural-language requests into inspectable workflows. An LLM helps work out the steps when you create or change a task. A background service then runs the saved workflow when its trigger fires.
 
-**Status** — Design draft. The interfaces and behavior described here are proposed.
+**Status** — Early implementation. The runtime, task management and scheduler from stage 1 of the [implementation plan](docs/implementation-plan.md) work from the CLI with hand-written workflows. Natural-language planning, generated code, integrations and the other entry points described below are still design.
 
 ## Install
 
@@ -68,6 +68,44 @@ Agents such as Claude and Codex can use either integration to relay requests for
 - List and inspect tasks, create and edit them, pause or resume their schedules, and delete task definitions. Stop an active run separately.
 - Browse past executions and inspect their outcomes, step logs, and model usage.
 - Browse installed skills and tools, as well as reusable tools that Sagitta has generated and you have approved while planning tasks.
+
+## Development
+
+Requires Go 1.26. The service stores everything in one directory (default `~/Library/Application Support/Sagitta`, or `$SAGITTA_HOME`, or `--home`).
+
+```sh
+go build -o sagitta ./cmd/sagitta
+```
+
+Start the service in the foreground. `--model fake` enables a deterministic stand-in model provider so model steps can run; without it, model steps fail with "no model provider is configured".
+
+```sh
+./sagitta serve --model fake
+```
+
+In another terminal, register and run the first workflow. Its fixture path must be absolute:
+
+```sh
+sed "s#__FIXTURE__#$PWD/examples/review-requests/fixture.json#" examples/review-requests/workflow.json > /tmp/review-requests.json
+./sagitta task review -f /tmp/review-requests.json
+./sagitta task create -f /tmp/review-requests.json
+./sagitta task run review-requests --wait
+./sagitta run list
+```
+
+The first run logs the explicit review request and makes one model call for the ambiguous comment. Running it again makes zero model calls, because the task remembers what it handled. Other commands: `task list|show|edit|pause|resume|delete`, `run show|cancel`, `ops list`, and `--json` on any of them. `sagitta help` lists them all.
+
+To keep the service running after the terminal closes, install it as a per-user launch agent (macOS):
+
+```sh
+./sagitta service install --model fake
+./sagitta service status
+./sagitta service uninstall
+```
+
+`sagitta service plist` prints the launch agent definition without installing it.
+
+Run the tests with `go test ./...`. The workflow format is described in [internal/workflow/workflow.go](internal/workflow/workflow.go), and [examples/review-requests](examples/review-requests) holds the first workflow.
 
 ## Documentation
 
