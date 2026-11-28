@@ -34,7 +34,8 @@ import (
 const usage = `Sagitta: local workflows that run on a schedule.
 
 Usage:
-  sagitta serve [--tick 1s] [--model config|fake] run the service in the foreground
+  sagitta serve [--tick 1s] [--model config|fake] [--extra-ca ca.pem]
+                                                   run the service in the foreground
   sagitta service install|uninstall|status|plist [--label L]
                                                    manage the per-user launch agent (macOS)
 
@@ -58,6 +59,10 @@ Usage:
   sagitta connection set <name> --key-ref env:NAME|keychain:SERVICE [--host H]
                                                    sign in to an integration (github) by credential reference
   sagitta connection list|check|remove <name>
+
+  sagitta mcp                                     serve the Sagitta MCP server on stdio, for agent clients
+  sagitta install skills [--dir DIR] [--print]    install the Sagitta skill for agent clients
+  sagitta install mcp                             show how to add the MCP server to agent clients
 
   sagitta tool review|create -f tool.json         check, or publish and approve, a reusable tool version
   sagitta tool list
@@ -179,6 +184,10 @@ func main() {
 		err = sourceCmd(g, rest)
 	case "connection", "connections":
 		err = connectionCmd(g, rest)
+	case "mcp":
+		err = mcpCmd(g, rest)
+	case "install":
+		err = installCmd(g, rest)
 	default:
 		err = fmt.Errorf("unknown command %q; run `sagitta help`", cmd)
 	}
@@ -208,6 +217,7 @@ func serve(g globals, args []string) error {
 	tick := fs.Duration("tick", time.Second, "scheduler interval")
 	modelName := fs.String("model", "config", "default runtime model provider: config (from `sagitta provider`) or fake")
 	grace := fs.Duration("grace", time.Minute, "how late a trigger can be handled and still count as on time")
+	extraCA := fs.String("extra-ca", "", "PEM file of extra certificate authorities to trust for integrations, such as a GitHub Enterprise server's private CA")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -233,7 +243,13 @@ func serve(g globals, args []string) error {
 		return err
 	}
 	defer st.Close()
-	c := core.New(core.Config{Store: st, Ops: ops.Builtin(), Provider: provider, Grace: *grace, Logf: logger.Printf, TimeZone: localZone()})
+	var code coderun.Config
+	if *extraCA != "" {
+		if code.HTTPClient, err = httpClientWithCA(*extraCA); err != nil {
+			return err
+		}
+	}
+	c := core.New(core.Config{Store: st, Ops: ops.Builtin(), Provider: provider, Grace: *grace, Logf: logger.Printf, TimeZone: localZone(), Code: code})
 	if _, err := c.Recover(); err != nil {
 		return err
 	}

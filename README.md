@@ -2,7 +2,7 @@
 
 Sagitta is a local-first automation project for turning natural-language requests into inspectable workflows. An LLM helps work out the steps when you create or change a task. A background service then runs the saved workflow when its trigger fires.
 
-**Status** — Early implementation. Stages 1 to 3 of the [implementation plan](docs/implementation-plan.md) work from the CLI: plan a task from plain words in your agent session, review and register it, and let the background service run it on schedule. Workflows can include reviewed, sandboxed JavaScript and reuse versioned tools. Workflows can call GitHub with your credential, which Sagitta keeps by reference and never shows the code. The MCP server, other integrations and the other entry points described below are still design.
+**Status** — Early implementation. Stages 1 to 3 of the [implementation plan](docs/implementation-plan.md) work from the CLI: plan a task from plain words in your agent session, review and register it, and let the background service run it on schedule. Workflows can include reviewed, sandboxed JavaScript and reuse versioned tools. Workflows can call GitHub with your credential, which Sagitta keeps by reference and never shows the code. Agents can drive drafts through the Sagitta skill or the MCP server (`sagitta install skills`, `sagitta install mcp`). Other integrations, the install script, the web dashboard and the desktop app described below are still design.
 
 ## Install
 
@@ -144,6 +144,20 @@ To keep the service running after the terminal closes, install it as a per-user 
 ```
 
 `sagitta service plist` prints the launch agent definition without installing it.
+
+To let an agent client create tasks for you, add the skill, the MCP server, or both:
+
+```sh
+./sagitta install skills      # writes ~/.claude/skills/sagitta/SKILL.md; --dir for another client
+./sagitta install mcp         # prints the command that adds the server to Claude Code or Codex
+```
+
+Workflows that call GitHub need a GitHub connection. Store a fine-grained token in your keychain and connect it; Sagitta keeps only the reference:
+
+```sh
+security add-generic-password -s sagitta-github -a sagitta -w
+./sagitta connection set github --key-ref keychain:sagitta-github
+```
 
 Run the tests with `go test ./...`. The workflow format is described in [internal/workflow/workflow.go](internal/workflow/workflow.go), and [examples/review-requests](examples/review-requests) holds the first workflow.
 

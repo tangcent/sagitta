@@ -160,7 +160,7 @@ func draftCmd(g globals, args []string) error {
 			}
 		}
 		if err != nil {
-			return staleHint(err)
+			return staleHint(g, err)
 		}
 		return emitRaw(g, raw, func(w io.Writer) {
 			r := res.Register
@@ -207,14 +207,16 @@ func draftCmd(g globals, args []string) error {
 		return fmt.Errorf("unknown draft command %q", sub)
 	}
 	if err != nil {
-		return staleHint(err)
+		return staleHint(g, err)
 	}
 	return emitRaw(g, raw, func(w io.Writer) { printDraft(w, d) })
 }
 
-func staleHint(err error) error {
+// staleHint adds a pointer to `draft show` for people. JSON output keeps
+// the structured error, whose current field holds the draft as it is now.
+func staleHint(g globals, err error) error {
 	var ce *core.Error
-	if errors.As(err, &ce) && ce.Code == core.CodeStale {
+	if !g.json && errors.As(err, &ce) && ce.Code == core.CodeStale {
 		return fmt.Errorf("%s; run `sagitta draft show` to see it", ce.Message)
 	}
 	return err
