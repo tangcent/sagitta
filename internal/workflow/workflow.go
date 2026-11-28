@@ -149,6 +149,15 @@ type OpSpec struct {
 	Outputs      map[string]Type  `json:"outputs"`
 	Effect       Effect           `json:"effect"`
 	SafeToRepeat bool             `json:"safe_to_repeat"`
+	// Tool is set for reusable tools: approved, versioned code with its
+	// own permissions, run in the isolated code runtime.
+	Tool *ToolInfo `json:"tool,omitempty"`
+}
+
+// ToolInfo describes what a reusable tool version may reach.
+type ToolInfo struct {
+	Permissions coderun.Permissions `json:"permissions"`
+	ContentHash string              `json:"content_hash"`
 }
 
 // Ref returns "name@version".
@@ -431,6 +440,9 @@ func compatible(want, got Type) bool {
 	return want == TypeAny || got == TypeAny || want == got
 }
 
+// SchemaType maps a JSON Schema type to a step value type.
+func SchemaType(t string) Type { return schemaType(t) }
+
 func schemaType(t string) Type {
 	switch t {
 	case "string":
@@ -521,19 +533,10 @@ func BuildReview(d Definition, cat Catalog) Review {
 			lines := strings.Count(strings.TrimRight(s.Code.Source, "\n"), "\n") + 1
 			rs.Kind, rs.Uses, rs.Effect = "code", fmt.Sprintf("code (%d lines)", lines), CodeEffect(*s.Code, cat)
 			p := s.Code.Permissions
-			for _, h := range p.Hosts {
-				r.Effects = append(r.Effects, fmt.Sprintf("%s (read): fetch GET/HEAD https://%s", s.ID, h))
-			}
-			for _, h := range p.WriteHosts {
-				r.Effects = append(r.Effects, fmt.Sprintf("%s (write): fetch any method https://%s", s.ID, h))
-			}
-			for _, f := range p.ReadPaths {
-				r.Effects = append(r.Effects, fmt.Sprintf("%s (read): read files in %s", s.ID, f))
+			for _, e := range PermissionEffects(p, cat) {
+				r.Effects = append(r.Effects, s.ID+" "+e)
 			}
 			for _, o := range p.Ops {
-				name, ver := SplitOp(o)
-				spec, _ := cat.Lookup(name, ver)
-				r.Effects = append(r.Effects, fmt.Sprintf("%s (%s): call %s with any input", s.ID, spec.Effect, o))
 				deps[o] = true
 			}
 			r.Code = append(r.Code, ReviewCode{ID: s.ID, Source: s.Code.Source, Permissions: p})
@@ -555,6 +558,12 @@ func BuildReview(d Definition, cat Catalog) Review {
 				}
 				r.Effects = append(r.Effects, fmt.Sprintf("%s (%s): %s", s.ID, spec.Effect, detail))
 			}
+			if spec.Tool != nil {
+				rs.Kind = "tool"
+				for _, e := range PermissionEffects(spec.Tool.Permissions, cat) {
+					r.Effects = append(r.Effects, s.ID+" "+e+" (through "+s.Op+")")
+				}
+			}
 		}
 		r.Steps = append(r.Steps, rs)
 	}
@@ -563,6 +572,27 @@ func BuildReview(d Definition, cat Catalog) Review {
 	}
 	sort.Strings(r.Dependencies)
 	return r
+}
+
+// PermissionEffects lists what code with these permissions may reach, one
+// line each, as "(effect): what".
+func PermissionEffects(p coderun.Permissions, cat Catalog) []string {
+	var out []string
+	for _, h := range p.Hosts {
+		out = append(out, fmt.Sprintf("(read): fetch GET/HEAD https://%s", h))
+	}
+	for _, h := range p.WriteHosts {
+		out = append(out, fmt.Sprintf("(write): fetch any method https://%s", h))
+	}
+	for _, f := range p.ReadPaths {
+		out = append(out, fmt.Sprintf("(read): read files in %s", f))
+	}
+	for _, o := range p.Ops {
+		name, ver := SplitOp(o)
+		spec, _ := cat.Lookup(name, ver)
+		out = append(out, fmt.Sprintf("(%s): call %s with any input", spec.Effect, o))
+	}
+	return out
 }
 
 // DescribeTrigger renders a trigger in one line.

@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/tangcent/sagitta/internal/coderun"
 	"github.com/tangcent/sagitta/internal/cron"
 	"github.com/tangcent/sagitta/internal/model"
 	"github.com/tangcent/sagitta/internal/ops"
@@ -74,6 +75,9 @@ type Config struct {
 	Grace time.Duration
 	// Logf receives operational log lines (never credentials).
 	Logf func(format string, a ...any)
+	// Code configures the isolated code runtime (tests set the worker and
+	// HTTP client).
+	Code coderun.Config
 }
 
 // Core coordinates tasks and runs.
@@ -84,6 +88,8 @@ type Core struct {
 	mu     sync.Mutex
 	active map[string]context.CancelFunc
 	wg     sync.WaitGroup
+	tmu    sync.Mutex
+	reg    *ops.Registry
 }
 
 // New creates a Core. Call Recover before starting the scheduler.
@@ -102,8 +108,14 @@ func New(cfg Config) *Core {
 
 func (c *Core) now() time.Time { return c.cfg.Now().UTC() }
 
-// Ops returns the operation catalog.
-func (c *Core) Ops() []workflow.OpSpec { return c.cfg.Ops.List() }
+// Ops returns the operation catalog, including published tools.
+func (c *Core) Ops() ([]workflow.OpSpec, error) {
+	reg, err := c.registry()
+	if err != nil {
+		return nil, err
+	}
+	return reg.List(), nil
+}
 
 // Recover marks runs left over from a previous process as interrupted.
 func (c *Core) Recover() ([]string, error) {
@@ -116,11 +128,19 @@ func (c *Core) Recover() ([]string, error) {
 
 // Review validates a definition and describes it without storing anything.
 func (c *Core) Review(def workflow.Definition) (workflow.Definition, workflow.Review, error) {
-	norm, err := workflow.Validate(def, c.cfg.Ops)
+	reg, err := c.registry()
+	if err != nil {
+		return def, workflow.Review{}, err
+	}
+	return reviewWith(def, reg)
+}
+
+func reviewWith(def workflow.Definition, reg *ops.Registry) (workflow.Definition, workflow.Review, error) {
+	norm, err := workflow.Validate(def, reg)
 	if err != nil {
 		return norm, workflow.Review{}, &Error{Code: CodeInvalid, Message: err.Error()}
 	}
-	return norm, workflow.BuildReview(norm, c.cfg.Ops), nil
+	return norm, workflow.BuildReview(norm, reg), nil
 }
 
 // TaskView is a task with its current definition.
@@ -477,8 +497,14 @@ func (c *Core) execute(ctx context.Context, run store.Run) {
 		fail(fmt.Errorf("load task state: %w", err))
 		return
 	}
+	reg, err := c.registry()
+	if err != nil {
+		fail(fmt.Errorf("load operation catalog: %w", err))
+		return
+	}
 	r := &runner.Runner{
-		Ops:        c.cfg.Ops,
+		Ops:        reg,
+		Code:       c.cfg.Code,
 		Provider:   c.runtimeRouter(),
 		RetryDelay: 500 * time.Millisecond,
 		Now:        c.now,

@@ -110,7 +110,7 @@ func (r *Runner) Run(ctx context.Context, def workflow.Definition, state map[str
 	res := Result{Status: StatusSucceeded, UsageComplete: true, Outputs: []any{}}
 	working := deepCopy(state)
 	outputs := map[string]map[string]any{}
-	env := &ops.Env{State: working, Emit: func(e any) { res.Outputs = append(res.Outputs, e) }}
+	env := &ops.Env{State: working, Emit: func(e any) { res.Outputs = append(res.Outputs, e) }, Ops: r.Ops, Code: r.Code}
 
 	for i, step := range def.Steps {
 		rec := StepRecord{Index: i, ID: step.ID, StartedAt: r.now()}
@@ -149,6 +149,10 @@ func (r *Runner) Run(ctx context.Context, def workflow.Definition, state map[str
 			break
 		}
 
+		env.Trace = func(calls []coderun.Call, logs []string) {
+			rec.Calls = append(rec.Calls, calls...)
+			rec.Logs = append(rec.Logs, logs...)
+		}
 		rec.Status = StatusRunning
 		r.progress(rec)
 		if rec.Effect == workflow.EffectWrite {
@@ -238,22 +242,6 @@ func (r *Runner) runOp(ctx context.Context, step workflow.Step, in map[string]an
 	return nil, err
 }
 
-// opCaller lets a code step call registered operations, sharing the run's
-// state and results. The code runtime has already checked the permission.
-type opCaller struct {
-	ops *ops.Registry
-	env *ops.Env
-}
-
-func (c opCaller) CallOp(ctx context.Context, ref string, in map[string]any) (map[string]any, error) {
-	name, ver := workflow.SplitOp(ref)
-	op, ok := c.ops.Get(name, ver)
-	if !ok {
-		return nil, fmt.Errorf("operation %s is not installed", ref)
-	}
-	return op.Run(ctx, c.env, in)
-}
-
 func (r *Runner) runCode(ctx context.Context, step workflow.Step, in map[string]any, env *ops.Env, timeout time.Duration, rec *StepRecord) (map[string]any, error) {
 	sc, err := schema.Parse(step.Code.OutputSchema)
 	if err != nil {
@@ -261,11 +249,11 @@ func (r *Runner) runCode(ctx context.Context, step workflow.Step, in map[string]
 	}
 	input, _ := json.Marshal(in)
 	cfg := r.Code
-	cfg.Ops = opCaller{ops: r.Ops, env: env}
+	cfg.Ops = ops.Caller{Env: env}
 	cfg.Timeout = timeout
 	rec.Attempts = 1
 	res, err := coderun.Run(ctx, cfg, coderun.Job{Source: step.Code.Source, Input: input, Permissions: step.Code.Permissions})
-	rec.Calls, rec.Logs = res.Calls, res.Logs
+	rec.Calls, rec.Logs = append(rec.Calls, res.Calls...), append(rec.Logs, res.Logs...)
 	if err != nil {
 		return nil, err
 	}

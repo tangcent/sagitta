@@ -53,7 +53,7 @@ func TestCodeStepThroughDraft(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	d, err = e.c.SubmitDraft(d.DraftID, d.Revision, def, "Counts the lines in count.txt and logs the number.")
+	d, err = e.c.SubmitDraft(d.DraftID, d.Revision, def, "Counts the lines in count.txt and logs the number.", nil)
 	if err != nil {
 		t.Fatal(err)
 	}

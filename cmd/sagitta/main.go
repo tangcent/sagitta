@@ -41,8 +41,9 @@ Usage:
   sagitta draft create "<what the task should do>" [--task <task>] [--planner agent|service]
                                                    start a task (or a change to one) from plain words
   sagitta draft brief <draft>                     what your agent session needs to plan the draft
-  sagitta draft submit <draft> --revision N -f workflow.json --summary "..."
-                                                   submit the workflow your agent session planned
+  sagitta draft submit <draft> --revision N -f workflow.json --summary "..." [--tool tool.json ...]
+                                                   submit the workflow your agent session planned,
+                                                   with any reusable tools it proposes
   sagitta draft show|test <draft>
   sagitta draft answer <draft> --revision N --text "..."   answer a question or ask for a change
   sagitta draft register <draft> --revision N     approve and register the reviewed workflow
@@ -53,6 +54,10 @@ Usage:
   sagitta provider list|remove <name>
   sagitta source add <name> --fixture file.json [--description "..."]
   sagitta source list|remove <name>
+
+  sagitta tool review|create -f tool.json         check, or publish and approve, a reusable tool version
+  sagitta tool list
+  sagitta tool show <name[@version]>
 
   sagitta task review -f workflow.json            validate and show what a workflow does
   sagitta task create -f workflow.json            register (and approve) a workflow
@@ -160,6 +165,8 @@ func main() {
 		err = runCmd(g, rest)
 	case "ops":
 		err = opsCmd(g, rest)
+	case "tool", "tools":
+		err = toolCmd(g, rest)
 	case "draft", "drafts":
 		err = draftCmd(g, rest)
 	case "provider", "providers":
@@ -612,9 +619,13 @@ func opsCmd(g globals, args []string) error {
 	}
 	return emitRaw(g, raw, func(w io.Writer) {
 		tw := tabwriter.NewWriter(w, 0, 2, 2, ' ', 0)
-		fmt.Fprintln(tw, "OPERATION\tEFFECT\tSAFE TO REPEAT\tDESCRIPTION")
+		fmt.Fprintln(tw, "OPERATION\tKIND\tEFFECT\tSAFE TO REPEAT\tDESCRIPTION")
 		for _, s := range specs {
-			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", s.Ref(), s.Effect, yesNo(s.SafeToRepeat), s.Description)
+			kind := "built-in"
+			if s.Tool != nil {
+				kind = "tool"
+			}
+			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", s.Ref(), kind, s.Effect, yesNo(s.SafeToRepeat), s.Description)
 		}
 		tw.Flush()
 	})

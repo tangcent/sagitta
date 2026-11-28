@@ -8,9 +8,11 @@ import (
 	"strings"
 	"time"
 
+	"github.com/tangcent/sagitta/internal/ops"
 	"github.com/tangcent/sagitta/internal/planner"
 	"github.com/tangcent/sagitta/internal/runner"
 	"github.com/tangcent/sagitta/internal/store"
+	"github.com/tangcent/sagitta/internal/tools"
 	"github.com/tangcent/sagitta/internal/workflow"
 )
 
@@ -44,6 +46,7 @@ type DraftView struct {
 	PlannedBy    string               `json:"planned_by"`
 	Review       *workflow.Review     `json:"review,omitempty"`
 	Definition   *workflow.Definition `json:"definition,omitempty"`
+	Tools        []ToolProposal       `json:"tools,omitempty"`
 	Conversation []store.Turn         `json:"conversation"`
 	Planner      store.PlannerUsage   `json:"planner"`
 	Error        string               `json:"error,omitempty"`
@@ -68,6 +71,9 @@ func viewDraft(d store.Draft) DraftView {
 		if json.Unmarshal(d.Body.Review, &r) == nil {
 			v.Review = &r
 		}
+	}
+	if len(d.Body.Tools) > 0 {
+		_ = json.Unmarshal(d.Body.Tools, &v.Tools)
 	}
 	if len(d.Body.Definition) > 0 {
 		var def workflow.Definition
@@ -174,7 +180,7 @@ func (c *Core) Brief(id string) (AgentBrief, error) {
 // SubmitDraft accepts a workflow planned outside the service (by an agent
 // session) for the draft. It is validated like planner output; on success
 // the draft is ready for review.
-func (c *Core) SubmitDraft(id string, revision int, def workflow.Definition, summary string) (DraftView, error) {
+func (c *Core) SubmitDraft(id string, revision int, def workflow.Definition, summary string, proposed []tools.Def) (DraftView, error) {
 	d, err := c.loadDraft(id)
 	if err != nil {
 		return DraftView{}, err
@@ -190,12 +196,20 @@ func (c *Core) SubmitDraft(id string, revision int, def workflow.Definition, sum
 	if strings.TrimSpace(summary) == "" {
 		return DraftView{}, errf(CodeInvalid, "a summary is required: two or three plain sentences for the person approving the task")
 	}
-	norm, review, err := c.Review(def)
+	ext, props, err := c.propose(proposed)
+	if err != nil {
+		return DraftView{}, err
+	}
+	norm, review, err := reviewWith(def, ext)
 	if err != nil {
 		return DraftView{}, err
 	}
 	now := c.now()
 	next := revision + 1
+	d.Body.Tools = nil
+	if len(props) > 0 {
+		d.Body.Tools, _ = json.Marshal(props)
+	}
 	d.State, d.UpdatedAt, d.Body.Summary, d.Body.Error, d.Body.PlannedBy = store.DraftReadyForReview, now, summary, "", PlanByAgent
 	d.Body.Definition, _ = json.Marshal(norm)
 	d.Body.Review, _ = json.Marshal(review)
@@ -286,7 +300,12 @@ func (c *Core) planDraft(ctx context.Context, d store.Draft) (DraftView, error) 
 		setAction(NextAction{Type: "choose", Message: res.Question, Options: res.Options, Call: answer})
 	default:
 		def := res.Definition
-		review := workflow.BuildReview(def, c.cfg.Ops)
+		reg, err := c.registry()
+		if err != nil {
+			return DraftView{}, err
+		}
+		review := workflow.BuildReview(def, reg)
+		d.Body.Tools = nil
 		d.State, d.Body.Summary = store.DraftReadyForReview, res.Summary
 		d.Body.Definition, _ = json.Marshal(def)
 		d.Body.Review, _ = json.Marshal(review)
@@ -318,7 +337,11 @@ func (c *Core) runPlanner(ctx context.Context, d store.Draft) (planner.Result, e
 	if err != nil {
 		return planner.Result{}, err
 	}
-	p := &planner.Planner{Provider: prov, Catalog: c.cfg.Ops}
+	reg, err := c.registry()
+	if err != nil {
+		return planner.Result{}, err
+	}
+	p := &planner.Planner{Provider: prov, Catalog: reg}
 	return p.Plan(ctx, in)
 }
 
@@ -327,7 +350,11 @@ func (c *Core) plannerInput(d store.Draft) (planner.Input, error) {
 	if err != nil {
 		return planner.Input{}, err
 	}
-	in := planner.Input{Request: d.Body.Request, Catalog: c.cfg.Ops.List(), Sources: sources, TimeZone: c.cfg.TimeZone, Now: c.now()}
+	reg, err := c.registry()
+	if err != nil {
+		return planner.Input{}, err
+	}
+	in := planner.Input{Request: d.Body.Request, Catalog: reg.List(), Sources: sources, TimeZone: c.cfg.TimeZone, Now: c.now()}
 	if in.TimeZone == "" {
 		in.TimeZone = "UTC"
 	}
@@ -421,9 +448,10 @@ func (c *Core) RegisterDraft(id string, revision int) (DraftView, *RegisterResul
 		return DraftView{}, nil, err
 	}
 	var res RegisterResult
-	if d.TaskID != "" {
+	err = c.publishDraftTools(d)
+	if err == nil && d.TaskID != "" {
 		res, err = c.Edit(d.TaskID, def, "draft:"+id)
-	} else {
+	} else if err == nil {
 		res, err = c.Create(def, "draft:"+id)
 	}
 	if err != nil {
@@ -460,8 +488,52 @@ func (c *Core) TestDraft(ctx context.Context, id string) (runner.Result, error) 
 	if err := json.Unmarshal(d.Body.Definition, &def); err != nil {
 		return runner.Result{}, err
 	}
-	r := &runner.Runner{Ops: c.cfg.Ops, Provider: c.runtimeRouter(), RetryDelay: 500 * time.Millisecond, Now: c.now}
+	reg, _, err := c.draftTools(d)
+	if err != nil {
+		return runner.Result{}, err
+	}
+	r := &runner.Runner{Ops: reg, Code: c.cfg.Code, Provider: c.runtimeRouter(), RetryDelay: 500 * time.Millisecond, Now: c.now}
 	res := r.Run(ctx, def, map[string]any{})
 	res.State = nil
 	return res, nil
+}
+
+// draftTools re-checks a draft's proposed tools against the current
+// catalog and returns the catalog extended with them.
+func (c *Core) draftTools(d store.Draft) (*ops.Registry, []ToolProposal, error) {
+	var stored []ToolProposal
+	if len(d.Body.Tools) > 0 {
+		if err := json.Unmarshal(d.Body.Tools, &stored); err != nil {
+			return nil, nil, err
+		}
+	}
+	defs := make([]tools.Def, len(stored))
+	for i, p := range stored {
+		defs[i] = p.Def
+	}
+	ext, props, err := c.propose(defs)
+	if err != nil {
+		return nil, nil, err
+	}
+	for i := range props {
+		if props[i].Version != stored[i].Version || props[i].Existing != stored[i].Existing {
+			return nil, nil, errf(CodeConflict, "tool %s changed since this draft was reviewed (it would now be version %d); submit the workflow again to review it", props[i].Def.Name, props[i].Version)
+		}
+	}
+	return ext, props, nil
+}
+
+// publishDraftTools publishes a draft's new tool versions, approved by the
+// draft, before its workflow is registered.
+func (c *Core) publishDraftTools(d store.Draft) error {
+	_, props, err := c.draftTools(d)
+	if err != nil {
+		return err
+	}
+	for _, p := range props {
+		if _, _, err := c.publish(p, "draft:"+d.ID); err != nil {
+			return err
+		}
+	}
+	return nil
 }
