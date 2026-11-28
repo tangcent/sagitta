@@ -1,0 +1,165 @@
+package mcp
+
+// Instructions is sent to the client at initialization.
+const Instructions = `Sagitta plans a task once and then runs it on a schedule without an agent. Work through a draft:
+1. draft_create with the user's request. Every draft response has draft_id, revision, state and next_action.
+2. Follow next_action.type:
+   - plan: call draft_brief, plan the workflow yourself following its guide, and call draft_submit.
+   - choose: ask the user next_action.message (with next_action.options) and send the reply with draft_answer.
+   - sign_in: tell the user which connections to sign in to, using next_action.connections (reason, setup_url and the setup commands they run themselves). Never ask for or handle the credential. When they say they are done, call draft_recheck.
+   - review: show the user the review (trigger, steps, effects, code) and ask for approval. Call draft_register only after they approve.
+   - none: nothing to do.
+3. Always pass the revision from the latest response. A stale_revision error carries the current draft in error.current; show it to the user and continue from it.`
+
+type param struct {
+	Name, Type, Description string
+	Required                bool
+	Enum                    []string
+}
+
+type tool struct {
+	Name, Title, Description string
+	Params                   []param
+	ReadOnly                 bool
+	Build                    func(a *argReader) []string
+}
+
+func (t *tool) schema() map[string]any {
+	props := map[string]any{}
+	req := []string{}
+	for _, p := range t.Params {
+		s := map[string]any{"type": p.Type, "description": p.Description}
+		if len(p.Enum) > 0 {
+			s["enum"] = p.Enum
+		}
+		if p.Type == "array" {
+			s["items"] = map[string]any{"type": "object"}
+		}
+		props[p.Name] = s
+		if p.Required {
+			req = append(req, p.Name)
+		}
+	}
+	return map[string]any{"type": "object", "properties": props, "required": req, "additionalProperties": false}
+}
+
+func (t *tool) annotations() map[string]any {
+	return map[string]any{"title": t.Title, "readOnlyHint": t.ReadOnly, "destructiveHint": false, "openWorldHint": false}
+}
+
+func lookup(name string) *tool {
+	for i := range tools {
+		if tools[i].Name == name {
+			return &tools[i]
+		}
+	}
+	return nil
+}
+
+var (
+	pDraft    = param{Name: "draft_id", Type: "string", Description: "the draft's ID", Required: true}
+	pRevision = param{Name: "revision", Type: "integer", Description: "the revision from the latest draft response", Required: true}
+)
+
+var tools = []tool{
+	{Name: "draft_create", Title: "Start a task draft",
+		Description: "Start a draft from the user's request in plain words, or a change to an existing task. Returns the draft response; follow its next_action.",
+		Params: []param{{Name: "request", Type: "string", Description: "what the task should do, in the user's words", Required: true},
+			{Name: "task", Type: "string", Description: "edit this existing task (ID or name)"},
+			{Name: "planner", Type: "string", Description: "who plans: agent (you, in this session) or service (Sagitta's configured planner). Default: service if one is configured.", Enum: []string{"agent", "service"}}},
+		Build: func(a *argReader) []string {
+			args := []string{"draft", "create", "--request=" + a.str("request", true)}
+			if t := a.str("task", false); t != "" {
+				args = append(args, "--task="+t)
+			}
+			if p := a.str("planner", false); p != "" {
+				args = append(args, "--planner="+p)
+			}
+			return args
+		}},
+	{Name: "draft_show", Title: "Show a draft", ReadOnly: true,
+		Description: "Return a draft's current response, including its review once a workflow is planned.",
+		Params:      []param{pDraft},
+		Build:       func(a *argReader) []string { return []string{"draft", "show", a.id("draft_id")} }},
+	{Name: "draft_brief", Title: "Read the planning brief", ReadOnly: true,
+		Description: "For next_action plan: the guide, operation and tool catalog, sources and conversation you need to write the workflow.",
+		Params:      []param{pDraft},
+		Build:       func(a *argReader) []string { return []string{"draft", "brief", a.id("draft_id")} }},
+	{Name: "draft_submit", Title: "Submit a planned workflow",
+		Description: "Submit the workflow you planned from the brief, with any reusable tools it proposes. Sagitta validates it and returns the draft for review, or a sign_in action if a connection it uses is not signed in.",
+		Params: []param{pDraft, pRevision,
+			{Name: "workflow", Type: "object", Description: "the workflow document, as described in the brief's guide", Required: true},
+			{Name: "summary", Type: "string", Description: "two or three plain sentences for the person approving the task", Required: true},
+			{Name: "tools", Type: "array", Description: "reusable tool documents proposed with the workflow"}},
+		Build: func(a *argReader) []string {
+			args := []string{"draft", "submit", a.id("draft_id"), "--revision", a.revision(),
+				"-f", a.file("workflow", a.object("workflow", true)), "--summary=" + a.str("summary", true)}
+			if ts, ok := a.args["tools"]; ok && ts != nil {
+				list, ok := ts.([]any)
+				if !ok {
+					a.fail("tools must be an array of tool documents")
+				}
+				for _, t := range list {
+					if _, ok := t.(map[string]any); !ok {
+						a.fail("each tool must be a JSON object")
+					}
+					args = append(args, "--tool", a.file("tool", t))
+				}
+			}
+			return args
+		}},
+	{Name: "draft_answer", Title: "Answer the draft's question",
+		Description: "Send the user's answer to a choose action, or a change they asked for. Use the user's own words.",
+		Params:      []param{pDraft, pRevision, {Name: "text", Type: "string", Description: "the user's answer or requested change", Required: true}},
+		Build: func(a *argReader) []string {
+			return []string{"draft", "answer", a.id("draft_id"), "--revision", a.revision(), "--text=" + a.str("text", true)}
+		}},
+	{Name: "draft_recheck", Title: "Recheck sign-ins",
+		Description: "After the user says they completed a sign_in action, check the connections again. The same draft returns to review once all are signed in; if nothing changed, the revision stays the same.",
+		Params:      []param{pDraft, pRevision},
+		Build: func(a *argReader) []string {
+			return []string{"draft", "recheck", a.id("draft_id"), "--revision", a.revision()}
+		}},
+	{Name: "draft_test", Title: "Test-run a draft",
+		Description: "Run the draft's workflow once without registering it, from empty state. Its write steps do run, so ask the user first if the workflow writes anywhere outside Sagitta.",
+		Params:      []param{pDraft},
+		Build:       func(a *argReader) []string { return []string{"draft", "test", a.id("draft_id")} }},
+	{Name: "draft_register", Title: "Approve and register",
+		Description: "Approve the reviewed workflow and schedule it. Call this only after showing the user the review and getting their explicit approval: registering lets it run unattended with the permissions shown.",
+		Params:      []param{pDraft, pRevision},
+		Build: func(a *argReader) []string {
+			return []string{"draft", "register", a.id("draft_id"), "--revision", a.revision()}
+		}},
+	{Name: "connection_list", Title: "List connections", ReadOnly: true,
+		Description: "List the integrations Sagitta can sign in to and where each signed-in connection's credential is stored (a reference, never the credential).",
+		Build:       func(a *argReader) []string { return []string{"connection", "list"} }},
+	{Name: "connection_check", Title: "Check a connection", ReadOnly: true,
+		Description: "Check whether a connection is signed in.",
+		Params:      []param{{Name: "name", Type: "string", Description: "integration name, such as github", Required: true}},
+		Build:       func(a *argReader) []string { return []string{"connection", "check", a.id("name")} }},
+	{Name: "connection_set", Title: "Connect a stored credential",
+		Description: "Point a connection at a credential the user has already stored, by reference: env:NAME or keychain:SERVICE. Never pass the credential itself.",
+		Params: []param{{Name: "name", Type: "string", Description: "integration name, such as github", Required: true},
+			{Name: "key_ref", Type: "string", Description: "env:NAME or keychain:SERVICE", Required: true},
+			{Name: "host", Type: "string", Description: "the integration's API host, if not the default"}},
+		Build: func(a *argReader) []string {
+			args := []string{"connection", "set", a.id("name"), "--key-ref=" + a.str("key_ref", true)}
+			if h := a.str("host", false); h != "" {
+				args = append(args, "--host="+h)
+			}
+			return args
+		}},
+	{Name: "task_list", Title: "List tasks", ReadOnly: true,
+		Description: "List registered tasks with their schedule and next run.",
+		Build:       func(a *argReader) []string { return []string{"task", "list"} }},
+	{Name: "run_list", Title: "List runs", ReadOnly: true,
+		Description: "List recent runs, optionally for one task.",
+		Params:      []param{{Name: "task", Type: "string", Description: "task ID or name"}},
+		Build: func(a *argReader) []string {
+			args := []string{"run", "list"}
+			if t := a.str("task", false); t != "" {
+				args = append(args, "--task="+t)
+			}
+			return args
+		}},
+}

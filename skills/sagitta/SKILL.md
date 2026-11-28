@@ -1,0 +1,48 @@
+---
+name: sagitta
+description: Create, change and inspect Sagitta tasks — local workflows that run on a schedule without an agent, such as "check my PRs every hour", "merge this PR when CI passes" or "summarize this file every morning". Use when the user asks for something to happen repeatedly or later, on a schedule, or wants to see or change a scheduled task or its runs.
+---
+
+# Sagitta
+
+Sagitta plans a task once, here in your session, and then its background service runs the saved workflow on schedule with no agent involved. You drive it through the `sagitta` CLI. Always pass `--json` and read the response; do not parse the text output.
+
+## The draft loop
+
+1. Start a draft with the user's request in their own words:
+
+   ```bash
+   sagitta --json draft create --planner agent --request="<the request>"
+   ```
+
+   To change an existing task, add `--task=<task ID or name>`.
+
+2. Every draft response has `draft_id`, `revision`, `state`, `summary` and `next_action`. Do what `next_action.type` says, then repeat with the new response:
+
+   | `next_action.type` | What to do |
+   | --- | --- |
+   | `plan` | Read the brief with `sagitta --json draft brief <draft>`. Plan the workflow by following its `guide`, using only its catalog and sources. Write the workflow (and any reusable tool documents) to files, then submit: `sagitta --json draft submit <draft> --revision N -f workflow.json --summary="<two or three plain sentences>" [--tool tool.json ...]`. A validation error explains what to fix; fix it and submit again. |
+   | `choose` | Ask the user `next_action.message`, offering `next_action.options`. Send their reply: `sagitta --json draft answer <draft> --revision N --text="<their words>"`. |
+   | `sign_in` | The workflow uses a connection, such as GitHub, that is not signed in. For each entry in `next_action.connections`, tell the user the reason, the `setup_url` where they create the credential, and the `setup` commands. The user runs those commands themselves: they store the credential, and Sagitta keeps only a reference to it. When they say they are done, run `sagitta --json draft recheck <draft> --revision N`. |
+   | `review` | Show the user the review: the trigger, each step and its effect, the effects list, and any code and proposed tools in full. Ask whether to register it. Only after they explicitly approve, run `sagitta --json draft register <draft> --revision N`. You may offer a test run first with `sagitta --json draft test <draft>`; it performs the workflow's writes too. |
+   | `none` | Nothing is left to do. |
+
+   `next_action.call` shows the command that answers the action.
+
+3. Always pass the `revision` from the latest response. If the draft changed elsewhere, the command fails with `stale_revision` and `error.current` holds the draft as it is now: show the user what changed and continue from that revision. Never retry with an old revision.
+
+## Rules
+
+- Never ask the user for a credential, put one in a command, workflow, file or message, or read one from the keychain or environment. Credentials stay with the user; Sagitta stores where they live (`env:NAME` or `keychain:SERVICE`). If the user stored one and asks you to connect it, run `sagitta --json connection set <name> --key-ref=<reference>`.
+- Registering approves the workflow to run unattended with the permissions the review shows. Never register without the user's approval in this conversation.
+- Plan for runs that do nothing to be cheap: follow the guide's rules on conditions and state.
+- If the service is not running (`service not running`), tell the user to start it with `sagitta service install`.
+
+## Other commands
+
+- `sagitta --json task list`, `task show <task>`, `task pause|resume <task>`, `task run <task> --wait`.
+- `sagitta --json run list [--task=<task>]`, `run show <run>`.
+- `sagitta --json connection list`, `connection check <name>`.
+- `sagitta --json draft list`, `draft show <draft>`.
+
+The Sagitta MCP server (`sagitta mcp`) offers the same operations as tools and returns the same responses.

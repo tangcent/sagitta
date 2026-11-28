@@ -1,0 +1,272 @@
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"encoding/json"
+	"encoding/pem"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/tangcent/sagitta/internal/testutil"
+)
+
+// The stage 4 exit criterion, end to end with the real binary: an agent
+// receives a sign_in action, the user completes it, and the agent resumes
+// the same draft, once through the MCP server and once through the CLI as
+// the skill describes. A stale revision is refused on both paths.
+func TestAgentEntryPoints(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("the example's tools run in the code runtime, which needs platform isolation")
+	}
+	if testing.Short() {
+		t.Skip("builds the binary and starts a service")
+	}
+	bin := filepath.Join(t.TempDir(), "sagitta")
+	if out, err := exec.Command("go", "build", "-o", bin, ".").CombinedOutput(); err != nil {
+		t.Fatalf("build: %v\n%s", err, out)
+	}
+	// The socket path must stay short.
+	home, err := os.MkdirTemp("/tmp", "sg-e2e-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(home) })
+
+	gh := testutil.NewFakeGitHub(t, "acme/app", 42, "aaa1111")
+	gh.RequireToken("ghp_e2e_secret")
+	gh.SetChecks("aaa1111", testutil.CheckRun{Name: "test", Status: "completed", Conclusion: "success"})
+	ca := filepath.Join(t.TempDir(), "ca.pem")
+	os.WriteFile(ca, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: gh.Certificate().Raw}), 0o600)
+
+	serveLog := &lockedBuffer{}
+	srv := exec.Command(bin, "--home="+home, "serve", "--tick", "1h", "--extra-ca", ca)
+	srv.Env = append(os.Environ(), "SAGITTA_E2E_TOKEN=ghp_e2e_secret")
+	srv.Stdout, srv.Stderr = serveLog, serveLog
+	if err := srv.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		srv.Process.Signal(os.Interrupt)
+		srv.Wait()
+		if t.Failed() {
+			t.Logf("service log:\n%s", serveLog.String())
+		}
+	})
+
+	cli := func(args ...string) (map[string]any, bool) {
+		t.Helper()
+		cmd := exec.Command(bin, append([]string{"--json", "--home=" + home}, args...)...)
+		out, err := cmd.Output()
+		var v any
+		if jerr := json.Unmarshal(out, &v); jerr != nil {
+			t.Fatalf("sagitta %v: %v, output %q", args, err, out)
+		}
+		m, ok := v.(map[string]any)
+		if !ok {
+			m = map[string]any{"items": v}
+		}
+		return m, err == nil
+	}
+	for i := 0; ; i++ {
+		if _, ok := cli("task", "list"); ok {
+			break
+		}
+		if i > 100 {
+			t.Fatal("the service did not start")
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	signIn := func() {
+		t.Helper()
+		v, ok := cli("connection", "set", "github", "--key-ref=env:SAGITTA_E2E_TOKEN", "--host="+gh.Host())
+		if !ok || v["status"] != "signed_in" {
+			t.Fatalf("user sign-in: %v", v)
+		}
+	}
+	wfRaw, statusRaw, mergeRaw := testutil.CIMerge(t, gh)
+	var wf, status, merge map[string]any
+	json.Unmarshal(wfRaw, &wf)
+	json.Unmarshal(statusRaw, &status)
+	json.Unmarshal(mergeRaw, &merge)
+
+	// ---- MCP ----
+	m := startMCP(t, bin, home)
+	init := m.call("initialize", map[string]any{"protocolVersion": "2025-06-18", "capabilities": map[string]any{}, "clientInfo": map[string]any{"name": "test", "version": "1"}})
+	if init["protocolVersion"] != "2025-06-18" || !strings.Contains(fmt.Sprint(init["instructions"]), "sign_in") {
+		t.Fatalf("initialize: %v", init)
+	}
+	m.notify("notifications/initialized")
+	names := []string{}
+	for _, tl := range m.call("tools/list", map[string]any{})["tools"].([]any) {
+		names = append(names, tl.(map[string]any)["name"].(string))
+	}
+	if !strings.Contains(strings.Join(names, ","), "draft_create,draft_show,draft_brief,draft_submit,draft_answer,draft_recheck,draft_test,draft_register") {
+		t.Fatalf("tools: %v", names)
+	}
+
+	d, isErr := m.tool("draft_create", map[string]any{"request": "merge acme/app#42 once CI passes", "planner": "agent"})
+	if isErr || d["next_action"].(map[string]any)["type"] != "plan" {
+		t.Fatalf("draft_create: %v", d)
+	}
+	id := d["draft_id"].(string)
+	if b, isErr := m.tool("draft_brief", map[string]any{"draft_id": id}); isErr || !strings.Contains(fmt.Sprint(b["guide"]), "connections") {
+		t.Fatal("draft_brief has no guide on connections")
+	}
+	d, isErr = m.tool("draft_submit", map[string]any{"draft_id": id, "revision": d["revision"], "workflow": wf,
+		"summary": "Merges acme/app#42 once its checks pass.", "tools": []any{status, merge}})
+	next := d["next_action"].(map[string]any)
+	if isErr || d["state"] != "needs_input" || next["type"] != "sign_in" || !strings.Contains(fmt.Sprint(next["connections"]), "github") {
+		t.Fatalf("draft_submit before sign-in: %v", d)
+	}
+	waiting := d["revision"].(float64)
+
+	signIn() // the user completes the action outside the agent
+
+	// A stale decision cannot overwrite the newer revision.
+	stale, isErr := m.tool("draft_recheck", map[string]any{"draft_id": id, "revision": waiting - 1})
+	if e, _ := stale["error"].(map[string]any); !isErr || e["code"] != "stale_revision" || e["current"] == nil {
+		t.Fatalf("stale recheck over MCP: %v", stale)
+	}
+	d, isErr = m.tool("draft_recheck", map[string]any{"draft_id": id, "revision": waiting})
+	if isErr || d["draft_id"] != id || d["state"] != "ready_for_review" {
+		t.Fatalf("draft_recheck after sign-in: %v", d)
+	}
+	reg, isErr := m.tool("draft_register", map[string]any{"draft_id": id, "revision": d["revision"]})
+	if isErr {
+		t.Fatalf("draft_register: %v", reg)
+	}
+	taskID, _ := reg["draft"].(map[string]any)["task_id"].(string)
+	if taskID == "" || reg["registration"] == nil {
+		t.Fatalf("draft_register: %v", reg)
+	}
+
+	run, ok := cli("task", "run", taskID, "--wait")
+	if !ok || run["status"] != "succeeded" || !gh.Merged() {
+		t.Fatalf("run: %v, merged %v", run, gh.Merged())
+	}
+	if raw, _ := json.Marshal(run); strings.Contains(string(raw), "ghp_e2e_secret") || strings.Contains(serveLog.String(), "ghp_e2e_secret") {
+		t.Fatal("the token reached the run record or the service log")
+	}
+
+	// ---- Skill: the same loop through the CLI, after the user signed out ----
+	if _, ok := cli("connection", "remove", "github"); !ok {
+		t.Fatal("sign out")
+	}
+	dir := t.TempDir()
+	wf["name"] = "merge-when-green-2"
+	// The workflow reuses the tools the first draft published.
+	wfFile := filepath.Join(dir, "workflow.json")
+	b, _ := json.Marshal(wf)
+	os.WriteFile(wfFile, b, 0o600)
+
+	d, ok = cli("draft", "create", "--planner", "agent", "--request=merge acme/app#42 when green, again")
+	if !ok {
+		t.Fatalf("draft create: %v", d)
+	}
+	id2 := d["draft_id"].(string)
+	d, ok = cli("draft", "submit", id2, "--revision", fmt.Sprint(d["revision"]), "-f", wfFile, "--summary=Merges acme/app#42 once its checks pass.")
+	if !ok || d["next_action"].(map[string]any)["type"] != "sign_in" {
+		t.Fatalf("submit before sign-in: %v", d)
+	}
+	waiting = d["revision"].(float64)
+	signIn()
+	if e, ok := cli("draft", "recheck", id2, "--revision", fmt.Sprint(waiting-1)); ok || e["error"].(map[string]any)["code"] != "stale_revision" {
+		t.Fatalf("stale recheck through the CLI: %v", e)
+	}
+	d, ok = cli("draft", "recheck", id2, "--revision", fmt.Sprint(waiting))
+	if !ok || d["draft_id"] != id2 || d["state"] != "ready_for_review" {
+		t.Fatalf("recheck after sign-in: %v", d)
+	}
+	if r, ok := cli("draft", "register", id2, "--revision", fmt.Sprint(d["revision"])); !ok {
+		t.Fatalf("register: %v", r)
+	}
+	if tasks, _ := cli("task", "list"); len(tasks["items"].([]any)) != 2 {
+		t.Fatalf("tasks: %v", tasks)
+	}
+}
+
+// lockedBuffer collects the service's output while the test reads it.
+type lockedBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (l *lockedBuffer) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+
+func (l *lockedBuffer) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.String()
+}
+
+type mcpClient struct {
+	t   *testing.T
+	in  io.WriteCloser
+	out *bufio.Scanner
+	id  int
+}
+
+func startMCP(t *testing.T, bin, home string) *mcpClient {
+	cmd := exec.Command(bin, "--home="+home, "mcp")
+	in, _ := cmd.StdinPipe()
+	out, _ := cmd.StdoutPipe()
+	cmd.Stderr = os.Stderr
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { in.Close(); cmd.Wait() })
+	sc := bufio.NewScanner(out)
+	sc.Buffer(make([]byte, 0, 1<<16), 16<<20)
+	return &mcpClient{t: t, in: in, out: sc}
+}
+
+func (c *mcpClient) notify(method string) {
+	b, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "method": method})
+	c.in.Write(append(b, '\n'))
+}
+
+func (c *mcpClient) call(method string, params any) map[string]any {
+	c.t.Helper()
+	c.id++
+	b, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": c.id, "method": method, "params": params})
+	if _, err := c.in.Write(append(b, '\n')); err != nil {
+		c.t.Fatal(err)
+	}
+	if !c.out.Scan() {
+		c.t.Fatalf("%s: no response (%v)", method, c.out.Err())
+	}
+	var resp struct {
+		ID     int             `json:"id"`
+		Result map[string]any  `json:"result"`
+		Error  json.RawMessage `json:"error"`
+	}
+	if err := json.Unmarshal(c.out.Bytes(), &resp); err != nil || resp.ID != c.id || resp.Error != nil {
+		c.t.Fatalf("%s: %s (%v)", method, c.out.Bytes(), err)
+	}
+	return resp.Result
+}
+
+// tool calls an MCP tool and returns its structured result.
+func (c *mcpClient) tool(name string, args map[string]any) (map[string]any, bool) {
+	c.t.Helper()
+	r := c.call("tools/call", map[string]any{"name": name, "arguments": args})
+	sc, _ := r["structuredContent"].(map[string]any)
+	if sc == nil {
+		c.t.Fatalf("%s: no structured content: %v", name, r)
+	}
+	isErr, _ := r["isError"].(bool)
+	return sc, isErr
+}
