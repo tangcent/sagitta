@@ -1,0 +1,470 @@
+// Package workflow defines Sagitta's stored workflow format and validates it
+// against the catalog of registered operations.
+//
+// A workflow is an ordered list of steps. Each step either calls a registered
+// operation ("op") or makes an explicit model call ("model"). Step inputs are
+// literal JSON values or references to an earlier step's output, written as
+// {"$ref": "<step>.<field>"}. A step may carry a "when" condition on an
+// earlier output; a step whose condition is false is skipped, and its outputs
+// read as null downstream.
+package workflow
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"regexp"
+	"sort"
+	"strings"
+
+	"github.com/tangcent/sagitta/internal/cron"
+	"github.com/tangcent/sagitta/internal/schema"
+)
+
+// Definition is one workflow as submitted and stored.
+type Definition struct {
+	Name        string  `json:"name"`
+	Description string  `json:"description,omitempty"`
+	Trigger     Trigger `json:"trigger"`
+	Steps       []Step  `json:"steps"`
+}
+
+// Trigger says when the service starts a run.
+type Trigger struct {
+	// Type is "cron" or "manual". Manual tasks run only on "run now".
+	Type     string `json:"type"`
+	Schedule string `json:"schedule,omitempty"`
+	Timezone string `json:"timezone,omitempty"`
+	// Missed is "catch_up_once" (default) or "skip".
+	Missed string `json:"missed,omitempty"`
+	// Overlap is "skip" (default and only policy): a trigger that fires while
+	// the previous run is active is recorded as skipped.
+	Overlap string `json:"overlap,omitempty"`
+}
+
+// Step is one unit of work.
+type Step struct {
+	ID             string                     `json:"id"`
+	Op             string                     `json:"op,omitempty"`
+	Model          *ModelStep                 `json:"model,omitempty"`
+	Input          map[string]json.RawMessage `json:"input,omitempty"`
+	When           *Condition                 `json:"when,omitempty"`
+	TimeoutSeconds int                        `json:"timeout_seconds,omitempty"`
+}
+
+// ModelStep is an explicit model call. The step's inputs are sent to the
+// provider as JSON; the reply must validate against OutputSchema, whose
+// top-level properties become the step's outputs.
+type ModelStep struct {
+	Instructions string          `json:"instructions"`
+	OutputSchema json.RawMessage `json:"output_schema"`
+	Provider     string          `json:"provider,omitempty"`
+}
+
+// Condition gates a step on an earlier output.
+type Condition struct {
+	Ref string `json:"ref"`
+	// Is is one of "nonempty", "empty", "true", "false".
+	Is string `json:"is"`
+}
+
+// Type is a value type used for step inputs and outputs.
+type Type string
+
+const (
+	TypeAny    Type = "any"
+	TypeString Type = "string"
+	TypeNumber Type = "number"
+	TypeBool   Type = "bool"
+	TypeList   Type = "list"
+	TypeObject Type = "object"
+)
+
+// Param describes one operation input.
+type Param struct {
+	Type        Type   `json:"type"`
+	Required    bool   `json:"required,omitempty"`
+	LiteralOnly bool   `json:"literal_only,omitempty"`
+	Description string `json:"description,omitempty"`
+}
+
+// Effect classifies what an operation may change.
+type Effect string
+
+const (
+	EffectNone  Effect = "none"  // pure computation
+	EffectRead  Effect = "read"  // reads a source or task state
+	EffectState Effect = "state" // changes task state (committed only on success)
+	EffectWrite Effect = "write" // writes a result or sends something
+)
+
+// OpSpec is the catalog's description of one operation version.
+type OpSpec struct {
+	Name         string           `json:"name"`
+	Version      string           `json:"version"`
+	Description  string           `json:"description"`
+	Inputs       map[string]Param `json:"inputs"`
+	Outputs      map[string]Type  `json:"outputs"`
+	Effect       Effect           `json:"effect"`
+	SafeToRepeat bool             `json:"safe_to_repeat"`
+}
+
+// Ref returns "name@version".
+func (o OpSpec) Ref() string { return o.Name + "@" + o.Version }
+
+// Catalog resolves operation references.
+type Catalog interface {
+	// Lookup resolves name and an optional version ("" means latest).
+	Lookup(name, version string) (OpSpec, bool)
+}
+
+var idPattern = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
+
+// Ref is a parsed {"$ref": "step.field"}.
+type Ref struct{ Step, Field string }
+
+// ParseRef parses a raw input value; ok is false for literals.
+func ParseRef(raw json.RawMessage) (Ref, bool, error) {
+	raw = bytes.TrimSpace(raw)
+	if len(raw) == 0 || raw[0] != '{' {
+		return Ref{}, false, nil
+	}
+	var m map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &m); err != nil {
+		return Ref{}, false, nil
+	}
+	r, ok := m["$ref"]
+	if !ok {
+		return Ref{}, false, nil
+	}
+	if len(m) != 1 {
+		return Ref{}, true, fmt.Errorf("a $ref object must not have other keys")
+	}
+	var s string
+	if err := json.Unmarshal(r, &s); err != nil {
+		return Ref{}, true, fmt.Errorf("$ref must be a string")
+	}
+	ref, err := parseRefString(s)
+	return ref, true, err
+}
+
+func parseRefString(s string) (Ref, error) {
+	parts := strings.Split(s, ".")
+	if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
+		return Ref{}, fmt.Errorf("reference %q must look like <step>.<field>", s)
+	}
+	return Ref{parts[0], parts[1]}, nil
+}
+
+// SplitOp splits "name@version".
+func SplitOp(s string) (name, version string) {
+	if i := strings.LastIndex(s, "@"); i >= 0 {
+		return s[:i], s[i+1:]
+	}
+	return s, ""
+}
+
+// Validate checks d and returns a normalized copy in which every op is
+// pinned to "name@version" and defaults are filled in.
+func Validate(d Definition, cat Catalog) (Definition, error) {
+	var errs []string
+	fail := func(format string, a ...any) { errs = append(errs, fmt.Sprintf(format, a...)) }
+
+	if strings.TrimSpace(d.Name) == "" {
+		fail("name is required")
+	}
+	t := d.Trigger
+	switch t.Type {
+	case "cron":
+		if _, err := cron.Parse(t.Schedule, t.Timezone); err != nil {
+			fail("trigger: %v", err)
+		}
+	case "manual":
+		if t.Schedule != "" {
+			fail("trigger: a manual trigger has no schedule")
+		}
+	default:
+		fail("trigger.type must be \"cron\" or \"manual\"")
+	}
+	switch t.Missed {
+	case "":
+		t.Missed = "catch_up_once"
+	case "catch_up_once", "skip":
+	default:
+		fail("trigger.missed must be \"catch_up_once\" or \"skip\"")
+	}
+	switch t.Overlap {
+	case "":
+		t.Overlap = "skip"
+	case "skip":
+	default:
+		fail("trigger.overlap must be \"skip\"")
+	}
+	d.Trigger = t
+
+	if len(d.Steps) == 0 {
+		fail("at least one step is required")
+	}
+	outputs := map[string]map[string]Type{}
+	steps := make([]Step, len(d.Steps))
+	for i, s := range d.Steps {
+		where := fmt.Sprintf("step %d", i+1)
+		if s.ID != "" {
+			where = fmt.Sprintf("step %q", s.ID)
+		}
+		if !idPattern.MatchString(s.ID) {
+			fail("%s: id must match %s", where, idPattern)
+		} else if _, dup := outputs[s.ID]; dup {
+			fail("%s: duplicate step id", where)
+		}
+		if s.TimeoutSeconds < 0 {
+			fail("%s: timeout_seconds must not be negative", where)
+		}
+		var params map[string]Param
+		var outs map[string]Type
+		switch {
+		case s.Op != "" && s.Model != nil:
+			fail("%s: set either op or model, not both", where)
+		case s.Op != "":
+			name, ver := SplitOp(s.Op)
+			spec, ok := cat.Lookup(name, ver)
+			if !ok {
+				fail("%s: unknown operation %q", where, s.Op)
+				break
+			}
+			s.Op = spec.Ref()
+			params, outs = spec.Inputs, spec.Outputs
+		case s.Model != nil:
+			if strings.TrimSpace(s.Model.Instructions) == "" {
+				fail("%s: model.instructions is required", where)
+			}
+			sc, err := schema.Parse(s.Model.OutputSchema)
+			if err != nil {
+				fail("%s: model.output_schema: %v", where, err)
+				break
+			}
+			if sc.Type != "object" || len(sc.Properties) == 0 {
+				fail("%s: model.output_schema must be an object schema with properties", where)
+				break
+			}
+			outs = map[string]Type{}
+			for k, p := range sc.Properties {
+				outs[k] = schemaType(p.Type)
+			}
+		default:
+			fail("%s: set op or model", where)
+		}
+
+		for name, raw := range s.Input {
+			ref, isRef, err := ParseRef(raw)
+			if err != nil {
+				fail("%s: input %q: %v", where, name, err)
+				continue
+			}
+			var p Param
+			if params != nil {
+				var ok bool
+				if p, ok = params[name]; !ok {
+					fail("%s: operation has no input %q", where, name)
+					continue
+				}
+			} else {
+				p = Param{Type: TypeAny}
+			}
+			if isRef {
+				if p.LiteralOnly {
+					fail("%s: input %q must be a literal value", where, name)
+					continue
+				}
+				got, err := refType(ref, outputs)
+				if err != nil {
+					fail("%s: input %q: %v", where, name, err)
+					continue
+				}
+				if !compatible(p.Type, got) {
+					fail("%s: input %q expects %s but %s.%s is %s", where, name, p.Type, ref.Step, ref.Field, got)
+				}
+				continue
+			}
+			var v any
+			if err := json.Unmarshal(raw, &v); err != nil {
+				fail("%s: input %q is not valid JSON", where, name)
+				continue
+			}
+			if got := valueType(v); !compatible(p.Type, got) {
+				fail("%s: input %q expects %s, got %s", where, name, p.Type, got)
+			}
+		}
+		for name, p := range params {
+			if _, ok := s.Input[name]; p.Required && !ok {
+				fail("%s: missing required input %q", where, name)
+			}
+		}
+		if s.When != nil {
+			switch s.When.Is {
+			case "nonempty", "empty", "true", "false":
+			default:
+				fail("%s: when.is must be nonempty, empty, true or false", where)
+			}
+			if ref, err := parseRefString(s.When.Ref); err != nil {
+				fail("%s: when: %v", where, err)
+			} else if _, err := refType(ref, outputs); err != nil {
+				fail("%s: when: %v", where, err)
+			}
+		}
+		if s.ID != "" {
+			outputs[s.ID] = outs
+		}
+		steps[i] = s
+	}
+	d.Steps = steps
+	if len(errs) > 0 {
+		return Definition{}, &ValidationError{Problems: errs}
+	}
+	return d, nil
+}
+
+// ValidationError lists every problem found in a definition.
+type ValidationError struct{ Problems []string }
+
+func (e *ValidationError) Error() string {
+	return "invalid workflow:\n  - " + strings.Join(e.Problems, "\n  - ")
+}
+
+func refType(r Ref, outputs map[string]map[string]Type) (Type, error) {
+	outs, ok := outputs[r.Step]
+	if !ok {
+		return "", fmt.Errorf("%q is not an earlier step", r.Step)
+	}
+	t, ok := outs[r.Field]
+	if !ok {
+		return "", fmt.Errorf("step %q has no output %q", r.Step, r.Field)
+	}
+	return t, nil
+}
+
+func compatible(want, got Type) bool {
+	return want == TypeAny || got == TypeAny || want == got
+}
+
+func schemaType(t string) Type {
+	switch t {
+	case "string":
+		return TypeString
+	case "number", "integer":
+		return TypeNumber
+	case "boolean":
+		return TypeBool
+	case "array":
+		return TypeList
+	case "object":
+		return TypeObject
+	}
+	return TypeAny
+}
+
+func valueType(v any) Type {
+	switch v.(type) {
+	case string:
+		return TypeString
+	case float64:
+		return TypeNumber
+	case bool:
+		return TypeBool
+	case []any:
+		return TypeList
+	case map[string]any:
+		return TypeObject
+	}
+	return TypeAny
+}
+
+// ContentHash identifies the runnable content of a definition: its steps
+// with pinned operation versions. Name, description and trigger are not
+// part of it, so a schedule-only edit keeps the existing approval.
+func ContentHash(d Definition) string {
+	b, err := json.Marshal(d.Steps)
+	if err != nil {
+		panic(err)
+	}
+	var v any
+	_ = json.Unmarshal(b, &v)
+	canon, _ := json.Marshal(v) // map keys are sorted by encoding/json
+	sum := sha256.Sum256(canon)
+	return hex.EncodeToString(sum[:])
+}
+
+// Review summarizes what a definition will do, for the person approving it.
+type Review struct {
+	Name         string       `json:"name"`
+	Trigger      string       `json:"trigger"`
+	Steps        []ReviewStep `json:"steps"`
+	Effects      []string     `json:"effects"`
+	ModelSteps   int          `json:"model_steps"`
+	Dependencies []string     `json:"dependencies"`
+	ContentHash  string       `json:"content_hash"`
+}
+
+// ReviewStep is one step in a Review.
+type ReviewStep struct {
+	ID     string `json:"id"`
+	Kind   string `json:"kind"`
+	Uses   string `json:"uses"`
+	Effect Effect `json:"effect"`
+	When   string `json:"when,omitempty"`
+}
+
+// BuildReview describes a validated definition.
+func BuildReview(d Definition, cat Catalog) Review {
+	r := Review{Name: d.Name, Trigger: DescribeTrigger(d.Trigger), ContentHash: ContentHash(d)}
+	deps := map[string]bool{}
+	for _, s := range d.Steps {
+		rs := ReviewStep{ID: s.ID}
+		if s.When != nil {
+			rs.When = s.When.Ref + " is " + s.When.Is
+		}
+		if s.Model != nil {
+			rs.Kind, rs.Uses, rs.Effect = "model", "model provider", EffectNone
+			if s.Model.Provider != "" {
+				rs.Uses = "model provider " + s.Model.Provider
+			}
+			r.ModelSteps++
+		} else {
+			name, ver := SplitOp(s.Op)
+			spec, _ := cat.Lookup(name, ver)
+			rs.Kind, rs.Uses, rs.Effect = "op", s.Op, spec.Effect
+			deps[s.Op] = true
+			if spec.Effect == EffectWrite || spec.Effect == EffectState || spec.Effect == EffectRead {
+				detail := s.Op
+				if p, ok := s.Input["path"]; ok {
+					detail += " " + string(p)
+				}
+				r.Effects = append(r.Effects, fmt.Sprintf("%s (%s): %s", s.ID, spec.Effect, detail))
+			}
+		}
+		r.Steps = append(r.Steps, rs)
+	}
+	for k := range deps {
+		r.Dependencies = append(r.Dependencies, k)
+	}
+	sort.Strings(r.Dependencies)
+	return r
+}
+
+// DescribeTrigger renders a trigger in one line.
+func DescribeTrigger(t Trigger) string {
+	if t.Type == "manual" {
+		return "manual (run now only)"
+	}
+	tz := t.Timezone
+	if tz == "" {
+		tz = "UTC"
+	}
+	missed := t.Missed
+	if missed == "" {
+		missed = "catch_up_once"
+	}
+	return fmt.Sprintf("cron %q in %s; missed: %s; overlap: skip", t.Schedule, tz, missed)
+}

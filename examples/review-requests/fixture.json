@@ -1,0 +1,6 @@
+{
+  "items": [
+    { "id": "pr-12#r1", "kind": "review_requested", "pr": 12, "from": "alice", "body": "Requested your review." },
+    { "id": "pr-12#c7", "kind": "comment", "pr": 12, "from": "bob", "body": "Not sure this handles the empty case? Might be fine." }
+  ]
+}

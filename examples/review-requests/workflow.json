@@ -1,0 +1,61 @@
+{
+  "name": "review-requests",
+  "description": "Every five minutes, check the fixture source for new review requests. Log explicit requests directly, summarize ambiguous comments, and remember what was handled.",
+  "trigger": {
+    "type": "cron",
+    "schedule": "*/5 * * * *",
+    "timezone": "Asia/Shanghai",
+    "missed": "catch_up_once"
+  },
+  "steps": [
+    {
+      "id": "fetch",
+      "op": "fixture.read_items",
+      "input": { "path": "__FIXTURE__" }
+    },
+    {
+      "id": "fresh",
+      "op": "state.filter_unseen",
+      "input": { "items": { "$ref": "fetch.items" }, "key": "id", "set": "handled" }
+    },
+    {
+      "id": "explicit",
+      "op": "list.filter",
+      "input": { "items": { "$ref": "fresh.items" }, "field": "kind", "equals": "review_requested" }
+    },
+    {
+      "id": "log_explicit",
+      "op": "result.log",
+      "when": { "ref": "explicit.items", "is": "nonempty" },
+      "input": { "label": "review requests", "value": { "$ref": "explicit.items" } }
+    },
+    {
+      "id": "summarize",
+      "when": { "ref": "explicit.rest", "is": "nonempty" },
+      "model": {
+        "instructions": "These review comments do not say plainly whether the author must act. For each, say whether it asks for a change and summarize it in one sentence.",
+        "output_schema": {
+          "type": "object",
+          "required": ["summary", "needs_action"],
+          "additionalProperties": false,
+          "properties": {
+            "summary": { "type": "string", "maxLength": 500 },
+            "needs_action": { "type": "boolean" }
+          }
+        }
+      },
+      "input": { "comments": { "$ref": "explicit.rest" } }
+    },
+    {
+      "id": "log_summary",
+      "op": "result.log",
+      "when": { "ref": "explicit.rest", "is": "nonempty" },
+      "input": { "label": "comment summary", "value": { "$ref": "summarize.summary" } }
+    },
+    {
+      "id": "remember",
+      "op": "state.mark_seen",
+      "input": { "items": { "$ref": "fresh.items" }, "key": "id", "set": "handled" }
+    }
+  ]
+}

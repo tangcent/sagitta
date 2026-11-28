@@ -1,0 +1,728 @@
+// Command sagitta is the Sagitta CLI and background service.
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"log"
+	"net/http"
+	"net/url"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"syscall"
+	"text/tabwriter"
+	"time"
+
+	"github.com/tangcent/sagitta/internal/client"
+	"github.com/tangcent/sagitta/internal/core"
+	"github.com/tangcent/sagitta/internal/launchd"
+	"github.com/tangcent/sagitta/internal/model"
+	"github.com/tangcent/sagitta/internal/ops"
+	"github.com/tangcent/sagitta/internal/service"
+	"github.com/tangcent/sagitta/internal/store"
+	"github.com/tangcent/sagitta/internal/workflow"
+)
+
+const usage = `Sagitta: local workflows that run on a schedule.
+
+Usage:
+  sagitta serve [--tick 1s] [--model none|fake]   run the service in the foreground
+  sagitta service install|uninstall|status|plist [--label L]
+                                                   manage the per-user launch agent (macOS)
+
+  sagitta task review -f workflow.json            validate and show what a workflow does
+  sagitta task create -f workflow.json            register (and approve) a workflow
+  sagitta task edit <task> -f workflow.json       replace a task's workflow
+  sagitta task list [--deleted]
+  sagitta task show <task>
+  sagitta task pause|resume|delete <task>
+  sagitta task run <task> [--wait]                run now
+
+  sagitta run list [--task <task>] [--limit N]    execution history
+  sagitta run show <run>
+  sagitta run cancel <run>
+
+  sagitta ops list                                registered operations
+
+Global flags:
+  --home DIR   data directory (default $SAGITTA_HOME or the platform data dir)
+  --json       print structured JSON instead of text
+
+<task> is a task ID or name.
+`
+
+type globals struct {
+	home string
+	json bool
+}
+
+func (g globals) socket() string {
+	if s := os.Getenv("SAGITTA_SOCKET"); s != "" {
+		return s
+	}
+	return filepath.Join(g.home, "sagitta.sock")
+}
+
+func defaultHome() string {
+	if h := os.Getenv("SAGITTA_HOME"); h != "" {
+		return h
+	}
+	home, _ := os.UserHomeDir()
+	if runtime.GOOS == "darwin" {
+		return filepath.Join(home, "Library", "Application Support", "Sagitta")
+	}
+	if x := os.Getenv("XDG_DATA_HOME"); x != "" {
+		return filepath.Join(x, "sagitta")
+	}
+	return filepath.Join(home, ".local", "share", "sagitta")
+}
+
+// splitGlobals pulls --home and --json out of args wherever they appear.
+func splitGlobals(args []string) (globals, []string, error) {
+	g := globals{home: defaultHome()}
+	var rest []string
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		switch {
+		case a == "--json" || a == "-json":
+			g.json = true
+		case a == "--home" || a == "-home":
+			if i+1 >= len(args) {
+				return g, nil, errors.New("--home needs a directory")
+			}
+			g.home = args[i+1]
+			i++
+		case strings.HasPrefix(a, "--home="):
+			g.home = strings.TrimPrefix(a, "--home=")
+		default:
+			rest = append(rest, a)
+		}
+	}
+	abs, err := filepath.Abs(g.home)
+	if err != nil {
+		return g, nil, err
+	}
+	g.home = abs
+	return g, rest, nil
+}
+
+func main() {
+	g, args, err := splitGlobals(os.Args[1:])
+	if err != nil {
+		fatal(g, err)
+	}
+	if len(args) == 0 || args[0] == "help" || args[0] == "-h" || args[0] == "--help" {
+		fmt.Print(usage)
+		return
+	}
+	cmd, rest := args[0], args[1:]
+	switch cmd {
+	case "serve":
+		err = serve(g, rest)
+	case "service":
+		err = serviceCmd(g, rest)
+	case "task":
+		err = taskCmd(g, rest)
+	case "run", "runs":
+		err = runCmd(g, rest)
+	case "ops":
+		err = opsCmd(g, rest)
+	default:
+		err = fmt.Errorf("unknown command %q; run `sagitta help`", cmd)
+	}
+	if err != nil {
+		fatal(g, err)
+	}
+}
+
+func fatal(g globals, err error) {
+	if g.json {
+		var ce *core.Error
+		body := service.ErrorBody{Error: core.Error{Code: "error", Message: err.Error()}}
+		if errors.As(err, &ce) {
+			body.Error = *ce
+		}
+		_ = json.NewEncoder(os.Stdout).Encode(body)
+	} else {
+		fmt.Fprintln(os.Stderr, "sagitta:", err)
+	}
+	os.Exit(1)
+}
+
+// ---- service ----
+
+func serve(g globals, args []string) error {
+	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
+	tick := fs.Duration("tick", time.Second, "scheduler interval")
+	modelName := fs.String("model", "none", "runtime model provider: none or fake")
+	grace := fs.Duration("grace", time.Minute, "how late a trigger can be handled and still count as on time")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if err := os.MkdirAll(g.home, 0o700); err != nil {
+		return err
+	}
+	if err := os.Chmod(g.home, 0o700); err != nil {
+		return err
+	}
+	logger := log.New(os.Stderr, "sagitta: ", log.LstdFlags)
+
+	var provider model.Provider
+	switch *modelName {
+	case "none":
+	case "fake":
+		provider = &model.Fake{Usage: model.Usage{InputTokens: 100, OutputTokens: 20, Known: true}}
+	default:
+		return fmt.Errorf("unknown model provider %q (supported: none, fake)", *modelName)
+	}
+
+	st, err := store.Open(filepath.Join(g.home, "sagitta.db"))
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+	c := core.New(core.Config{Store: st, Ops: ops.Builtin(), Provider: provider, Grace: *grace, Logf: logger.Printf})
+	if _, err := c.Recover(); err != nil {
+		return err
+	}
+	l, err := service.Listen(g.socket())
+	if err != nil {
+		return err
+	}
+	srv := &http.Server{Handler: service.Handler(c), ReadHeaderTimeout: 10 * time.Second}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	go c.RunScheduler(ctx, *tick)
+	go func() {
+		<-ctx.Done()
+		sctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = srv.Shutdown(sctx)
+	}()
+	logger.Printf("service listening on %s (data %s, model provider %s)", g.socket(), g.home, *modelName)
+	if err := srv.Serve(l); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		return err
+	}
+	sctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	c.Shutdown(sctx)
+	_ = os.Remove(g.socket())
+	logger.Printf("service stopped")
+	return nil
+}
+
+func serviceCmd(g globals, args []string) error {
+	if len(args) == 0 {
+		return errors.New("usage: sagitta service install|uninstall|status|plist")
+	}
+	fs := flag.NewFlagSet("service", flag.ContinueOnError)
+	label := fs.String("label", launchd.DefaultLabel, "launch agent label")
+	modelName := fs.String("model", "none", "runtime model provider for the service")
+	if err := fs.Parse(args[1:]); err != nil {
+		return err
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	if exe, err = filepath.EvalSymlinks(exe); err != nil {
+		return err
+	}
+	a := launchd.Agent{Label: *label, Executable: exe, Home: g.home}
+	if *modelName != "none" {
+		a.ExtraArgs = []string{"--model", *modelName}
+	}
+	switch args[0] {
+	case "plist":
+		fmt.Print(a.Plist())
+		return nil
+	case "install":
+		if runtime.GOOS != "darwin" {
+			return errors.New("launch agents are macOS only; run `sagitta serve` under your service manager")
+		}
+		path, err := a.Install()
+		if err != nil {
+			return err
+		}
+		return emit(g, map[string]any{"installed": true, "label": a.Label, "plist": path, "socket": g.socket()},
+			fmt.Sprintf("Installed launch agent %s (%s).\nThe service runs at login and restarts if it stops. Socket: %s\n", a.Label, path, g.socket()))
+	case "uninstall":
+		path, err := a.Uninstall()
+		if err != nil {
+			return err
+		}
+		return emit(g, map[string]any{"installed": false, "label": a.Label, "plist": path},
+			fmt.Sprintf("Removed launch agent %s.\n", a.Label))
+	case "status":
+		loaded := runtime.GOOS == "darwin" && a.Loaded()
+		var health map[string]string
+		_, herr := client.New(g.socket()).Do("GET", "/v1/health", nil, nil, &health)
+		st := map[string]any{"launch_agent_loaded": loaded, "label": a.Label, "socket": g.socket(), "responding": herr == nil}
+		text := fmt.Sprintf("launch agent %s: %v\nservice responding on %s: %v\n", a.Label, yesNo(loaded), g.socket(), yesNo(herr == nil))
+		return emit(g, st, text)
+	}
+	return fmt.Errorf("unknown service command %q", args[0])
+}
+
+func yesNo(b bool) string {
+	if b {
+		return "yes"
+	}
+	return "no"
+}
+
+func emit(g globals, v any, text string) error {
+	if g.json {
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		return enc.Encode(v)
+	}
+	fmt.Print(text)
+	return nil
+}
+
+// ---- tasks ----
+
+func readDefinition(path string) (workflow.Definition, error) {
+	var d workflow.Definition
+	var r io.Reader = os.Stdin
+	if path == "" {
+		return d, errors.New("-f workflow.json is required (use -f - for stdin)")
+	}
+	if path != "-" {
+		f, err := os.Open(path)
+		if err != nil {
+			return d, err
+		}
+		defer f.Close()
+		r = f
+	}
+	dec := json.NewDecoder(r)
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&d); err != nil {
+		return d, fmt.Errorf("%s: %w", path, err)
+	}
+	return d, nil
+}
+
+// parseFlags parses flags that may appear before or after positionals.
+func parseFlags(fs *flag.FlagSet, args []string) ([]string, error) {
+	var pos []string
+	for {
+		if err := fs.Parse(args); err != nil {
+			return nil, err
+		}
+		args = fs.Args()
+		if len(args) == 0 {
+			return pos, nil
+		}
+		pos = append(pos, args[0])
+		args = args[1:]
+	}
+}
+
+func taskCmd(g globals, args []string) error {
+	if len(args) == 0 {
+		return errors.New("usage: sagitta task review|create|edit|list|show|pause|resume|delete|run")
+	}
+	c := client.New(g.socket())
+	sub := args[0]
+	fs := flag.NewFlagSet("task "+sub, flag.ContinueOnError)
+	file := fs.String("f", "", "workflow definition file (- for stdin)")
+	wait := fs.Bool("wait", false, "wait for the run to finish")
+	deleted := fs.Bool("deleted", false, "include deleted tasks")
+	pos, err := parseFlags(fs, args[1:])
+	if err != nil {
+		return err
+	}
+	needRef := func() (string, error) {
+		if len(pos) != 1 {
+			return "", fmt.Errorf("usage: sagitta task %s <task>", sub)
+		}
+		return url.PathEscape(pos[0]), nil
+	}
+
+	switch sub {
+	case "review":
+		def, err := readDefinition(*file)
+		if err != nil {
+			return err
+		}
+		var out struct {
+			Review workflow.Review `json:"review"`
+		}
+		raw, err := c.Do("POST", "/v1/review", nil, service.DefinitionRequest{Definition: def}, &out)
+		if err != nil {
+			return err
+		}
+		return emitRaw(g, raw, func(w io.Writer) { printReview(w, out.Review) })
+	case "create", "edit":
+		def, err := readDefinition(*file)
+		if err != nil {
+			return err
+		}
+		var res core.RegisterResult
+		var raw json.RawMessage
+		if sub == "create" {
+			raw, err = c.Do("POST", "/v1/tasks", nil, service.DefinitionRequest{Definition: def}, &res)
+		} else {
+			ref, rerr := needRef()
+			if rerr != nil {
+				return rerr
+			}
+			raw, err = c.Do("PUT", "/v1/tasks/"+ref, nil, service.DefinitionRequest{Definition: def}, &res)
+		}
+		if err != nil {
+			return err
+		}
+		return emitRaw(g, raw, func(w io.Writer) {
+			switch res.Change {
+			case "created":
+				fmt.Fprintf(w, "Registered task %s (%s), version 1, approved.\n\n", res.Task.Name, res.Task.ID)
+			case "new_version":
+				fmt.Fprintf(w, "Task %s now runs version %d (approved). Runs in progress keep their version.\n\n", res.Task.ID, res.Task.CurrentVersion)
+			case "schedule_only":
+				fmt.Fprintf(w, "Task %s: schedule/name updated; version %d and its approval are unchanged.\n\n", res.Task.ID, res.Task.CurrentVersion)
+			}
+			printReview(w, res.Review)
+			fmt.Fprintf(w, "\nNext run: %s\n", fmtNext(res.Task.Task))
+		})
+	case "list":
+		q := url.Values{}
+		if *deleted {
+			q.Set("deleted", "1")
+		}
+		var ts []store.Task
+		raw, err := c.Do("GET", "/v1/tasks", q, nil, &ts)
+		if err != nil {
+			return err
+		}
+		return emitRaw(g, raw, func(w io.Writer) {
+			if len(ts) == 0 {
+				fmt.Fprintln(w, "No tasks.")
+				return
+			}
+			tw := tabwriter.NewWriter(w, 0, 2, 2, ' ', 0)
+			fmt.Fprintln(tw, "ID\tNAME\tSTATUS\tVERSION\tTRIGGER\tNEXT RUN")
+			for _, t := range ts {
+				fmt.Fprintf(tw, "%s\t%s\t%s\tv%d\t%s\t%s\n", t.ID, t.Name, t.Status, t.CurrentVersion, shortTrigger(t.Trigger), fmtNext(t))
+			}
+			tw.Flush()
+		})
+	case "show":
+		ref, err := needRef()
+		if err != nil {
+			return err
+		}
+		var v core.TaskView
+		raw, err := c.Do("GET", "/v1/tasks/"+ref, nil, nil, &v)
+		if err != nil {
+			return err
+		}
+		var runs []store.Run
+		_, _ = c.Do("GET", "/v1/runs", url.Values{"task": {v.ID}, "limit": {"5"}}, nil, &runs)
+		return emitRaw(g, raw, func(w io.Writer) {
+			fmt.Fprintf(w, "Task %s (%s)\n", v.Name, v.ID)
+			fmt.Fprintf(w, "  status:    %s\n", v.Status)
+			fmt.Fprintf(w, "  version:   v%d, approved %s, content %s\n", v.CurrentVersion, v.ApprovedAt.Local().Format(time.RFC3339), v.ContentHash[:12])
+			fmt.Fprintf(w, "  trigger:   %s\n", workflow.DescribeTrigger(v.Trigger))
+			fmt.Fprintf(w, "  next run:  %s\n", fmtNext(v.Task))
+			if len(v.Active) > 0 {
+				fmt.Fprintf(w, "  active:    %s\n", strings.Join(v.Active, ", "))
+			}
+			fmt.Fprintln(w, "  steps:")
+			for i, s := range v.Definition.Steps {
+				uses := s.Op
+				if s.Model != nil {
+					uses = "model step"
+				}
+				when := ""
+				if s.When != nil {
+					when = fmt.Sprintf("  (when %s is %s)", s.When.Ref, s.When.Is)
+				}
+				fmt.Fprintf(w, "    %d. %-14s %s%s\n", i+1, s.ID, uses, when)
+			}
+			if len(runs) > 0 {
+				fmt.Fprintln(w, "  recent runs:")
+				printRuns(w, runs, "    ")
+			}
+		})
+	case "pause", "resume", "delete":
+		ref, err := needRef()
+		if err != nil {
+			return err
+		}
+		method, path := "POST", "/v1/tasks/"+ref+"/"+sub
+		if sub == "delete" {
+			method, path = "DELETE", "/v1/tasks/"+ref
+		}
+		var t store.Task
+		raw, err := c.Do(method, path, nil, nil, &t)
+		if err != nil {
+			return err
+		}
+		msg := map[string]string{
+			"pause":  "Paused %s. Its trigger is off; the workflow, state and history are kept.\n",
+			"resume": "Resumed %s. Next run: %s\n",
+			"delete": "Deleted %s. Its trigger is removed; past runs stay in `sagitta run list --task %[1]s`.\n",
+		}[sub]
+		return emitRaw(g, raw, func(w io.Writer) {
+			if sub == "resume" {
+				fmt.Fprintf(w, msg, t.ID, fmtNext(t))
+			} else {
+				fmt.Fprintf(w, msg, t.ID)
+			}
+		})
+	case "run":
+		ref, err := needRef()
+		if err != nil {
+			return err
+		}
+		q := url.Values{}
+		if *wait {
+			q.Set("wait", "1")
+		}
+		var r store.Run
+		raw, err := c.Do("POST", "/v1/tasks/"+ref+"/run", q, nil, &r)
+		if err != nil {
+			return err
+		}
+		return emitRaw(g, raw, func(w io.Writer) {
+			if *wait {
+				printRun(w, r)
+				return
+			}
+			if r.Status == "skipped" {
+				fmt.Fprintf(w, "Run %s skipped: %s\n", r.ID, r.Reason)
+				return
+			}
+			fmt.Fprintf(w, "Started run %s. Follow it with `sagitta run show %s`.\n", r.ID, r.ID)
+		})
+	}
+	return fmt.Errorf("unknown task command %q", sub)
+}
+
+// ---- runs ----
+
+func runCmd(g globals, args []string) error {
+	if len(args) == 0 {
+		return errors.New("usage: sagitta run list|show|cancel")
+	}
+	c := client.New(g.socket())
+	sub := args[0]
+	fs := flag.NewFlagSet("run "+sub, flag.ContinueOnError)
+	task := fs.String("task", "", "only runs of this task (ID or name)")
+	limit := fs.Int("limit", 20, "maximum runs to list")
+	pos, err := parseFlags(fs, args[1:])
+	if err != nil {
+		return err
+	}
+	switch sub {
+	case "list":
+		q := url.Values{"limit": {fmt.Sprint(*limit)}}
+		if *task != "" {
+			q.Set("task", *task)
+		}
+		var runs []store.Run
+		raw, err := c.Do("GET", "/v1/runs", q, nil, &runs)
+		if err != nil {
+			return err
+		}
+		return emitRaw(g, raw, func(w io.Writer) {
+			if len(runs) == 0 {
+				fmt.Fprintln(w, "No runs.")
+				return
+			}
+			printRuns(w, runs, "")
+		})
+	case "show", "cancel":
+		if len(pos) != 1 {
+			return fmt.Errorf("usage: sagitta run %s <run>", sub)
+		}
+		id := url.PathEscape(pos[0])
+		var r store.Run
+		var raw json.RawMessage
+		if sub == "show" {
+			raw, err = c.Do("GET", "/v1/runs/"+id, nil, nil, &r)
+		} else {
+			raw, err = c.Do("POST", "/v1/runs/"+id+"/cancel", nil, nil, &r)
+		}
+		if err != nil {
+			return err
+		}
+		return emitRaw(g, raw, func(w io.Writer) {
+			if sub == "cancel" {
+				fmt.Fprintf(w, "Cancellation requested for run %s. No later step will start; check `sagitta run show %s` for whether a write had begun.\n", r.ID, r.ID)
+				return
+			}
+			printRun(w, r)
+		})
+	}
+	return fmt.Errorf("unknown run command %q", sub)
+}
+
+func opsCmd(g globals, args []string) error {
+	if len(args) == 0 || args[0] != "list" {
+		return errors.New("usage: sagitta ops list")
+	}
+	var specs []workflow.OpSpec
+	raw, err := client.New(g.socket()).Do("GET", "/v1/ops", nil, nil, &specs)
+	if err != nil {
+		return err
+	}
+	return emitRaw(g, raw, func(w io.Writer) {
+		tw := tabwriter.NewWriter(w, 0, 2, 2, ' ', 0)
+		fmt.Fprintln(tw, "OPERATION\tEFFECT\tSAFE TO REPEAT\tDESCRIPTION")
+		for _, s := range specs {
+			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", s.Ref(), s.Effect, yesNo(s.SafeToRepeat), s.Description)
+		}
+		tw.Flush()
+	})
+}
+
+// ---- output helpers ----
+
+func emitRaw(g globals, raw json.RawMessage, text func(io.Writer)) error {
+	if g.json {
+		var v any
+		if err := json.Unmarshal(raw, &v); err != nil {
+			return err
+		}
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		return enc.Encode(v)
+	}
+	text(os.Stdout)
+	return nil
+}
+
+func printReview(w io.Writer, r workflow.Review) {
+	fmt.Fprintf(w, "Workflow %q\n", r.Name)
+	fmt.Fprintf(w, "  trigger: %s\n", r.Trigger)
+	fmt.Fprintln(w, "  steps:")
+	for i, s := range r.Steps {
+		when := ""
+		if s.When != "" {
+			when = "  (when " + s.When + ")"
+		}
+		fmt.Fprintf(w, "    %d. %-14s %-24s effect: %s%s\n", i+1, s.ID, s.Uses, s.Effect, when)
+	}
+	if len(r.Effects) > 0 {
+		fmt.Fprintln(w, "  reads and writes:")
+		for _, e := range r.Effects {
+			fmt.Fprintf(w, "    - %s\n", e)
+		}
+	}
+	fmt.Fprintf(w, "  model steps: %d\n", r.ModelSteps)
+	fmt.Fprintf(w, "  pinned operations: %s\n", strings.Join(r.Dependencies, ", "))
+	fmt.Fprintf(w, "  content hash: %s\n", r.ContentHash[:12])
+}
+
+func shortTrigger(t workflow.Trigger) string {
+	if t.Type == "manual" {
+		return "manual"
+	}
+	tz := t.Timezone
+	if tz == "" {
+		tz = "UTC"
+	}
+	return fmt.Sprintf("%s (%s)", t.Schedule, tz)
+}
+
+func fmtNext(t store.Task) string {
+	switch {
+	case t.Status == store.TaskPaused:
+		return "paused"
+	case t.Status == store.TaskDeleted:
+		return "deleted"
+	case t.NextFireAt == nil:
+		return "-"
+	}
+	return t.NextFireAt.Local().Format("2006-01-02 15:04:05 MST")
+}
+
+func fmtUsage(r store.Run) string {
+	if r.ModelCalls == 0 {
+		return "0 calls"
+	}
+	if r.InputTokens == nil || r.OutputTokens == nil {
+		return fmt.Sprintf("%d calls, tokens unknown", r.ModelCalls)
+	}
+	return fmt.Sprintf("%d calls, %d in / %d out tokens", r.ModelCalls, *r.InputTokens, *r.OutputTokens)
+}
+
+func printRuns(w io.Writer, runs []store.Run, indent string) {
+	tw := tabwriter.NewWriter(w, 0, 2, 2, ' ', 0)
+	fmt.Fprintf(tw, "%sRUN\tTASK\tVERSION\tTRIGGER\tSTATUS\tCREATED\tMODEL\tNOTE\n", indent)
+	for _, r := range runs {
+		note := r.Reason
+		if r.Error != "" {
+			note = r.Error
+		}
+		if len(note) > 60 {
+			note = note[:57] + "..."
+		}
+		fmt.Fprintf(tw, "%s%s\t%s\tv%d\t%s\t%s\t%s\t%s\t%s\n", indent, r.ID, r.TaskName, r.Version, r.Trigger, r.Status,
+			r.CreatedAt.Local().Format("01-02 15:04:05"), fmtUsage(r), note)
+	}
+	tw.Flush()
+}
+
+func printRun(w io.Writer, r store.Run) {
+	fmt.Fprintf(w, "Run %s of task %s (%s), version %d\n", r.ID, r.TaskName, r.TaskID, r.Version)
+	fmt.Fprintf(w, "  trigger: %s", r.Trigger)
+	if r.ScheduledFor != nil {
+		fmt.Fprintf(w, " (scheduled for %s)", r.ScheduledFor.Local().Format(time.RFC3339))
+	}
+	fmt.Fprintln(w)
+	fmt.Fprintf(w, "  status:  %s\n", r.Status)
+	if r.Reason != "" {
+		fmt.Fprintf(w, "  reason:  %s\n", r.Reason)
+	}
+	if r.Error != "" {
+		fmt.Fprintf(w, "  error:   %s\n", r.Error)
+	}
+	if r.StartedAt != nil && r.FinishedAt != nil {
+		fmt.Fprintf(w, "  took:    %s\n", r.FinishedAt.Sub(*r.StartedAt).Round(time.Millisecond))
+	}
+	fmt.Fprintf(w, "  model:   %s\n", fmtUsage(r))
+	if r.CancelRequested || r.Status == "cancelled" || r.Status == store.RunInterrupted {
+		fmt.Fprintf(w, "  write action had begun: %s\n", yesNo(r.EffectStarted))
+	}
+	if len(r.Steps) > 0 {
+		fmt.Fprintln(w, "  steps:")
+		for _, s := range r.Steps {
+			extra := ""
+			if s.ModelCalls > 0 {
+				if s.UsageKnown {
+					extra = fmt.Sprintf("  model calls %d, %d/%d tokens", s.ModelCalls, *s.InputTokens, *s.OutputTokens)
+				} else {
+					extra = fmt.Sprintf("  model calls %d, tokens unknown", s.ModelCalls)
+				}
+			}
+			if s.Error != "" {
+				extra += "  error: " + s.Error
+			}
+			dur := ""
+			if !s.FinishedAt.IsZero() {
+				dur = s.FinishedAt.Sub(s.StartedAt).Round(time.Millisecond).String()
+			}
+			fmt.Fprintf(w, "    %d. %-14s %-24s %-10s %s%s\n", s.Index+1, s.ID, s.Uses, s.Status, dur, extra)
+		}
+	}
+	if len(r.Outputs) > 0 {
+		fmt.Fprintln(w, "  results:")
+		for _, o := range r.Outputs {
+			b, _ := json.Marshal(o)
+			fmt.Fprintf(w, "    %s\n", b)
+		}
+	}
+}
