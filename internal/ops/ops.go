@@ -74,11 +74,21 @@ func IsTransient(err error) bool {
 type Registry struct {
 	ops    map[string]Op
 	latest map[string]string
+	skills map[string]workflow.SkillSpec
 }
 
 // NewRegistry returns an empty registry.
 func NewRegistry() *Registry {
-	return &Registry{ops: map[string]Op{}, latest: map[string]string{}}
+	return &Registry{ops: map[string]Op{}, latest: map[string]string{}, skills: map[string]workflow.SkillSpec{}}
+}
+
+// AddSkill adds a stored skill version to the catalog.
+func (r *Registry) AddSkill(k workflow.SkillSpec) { r.skills[k.Ref()] = k }
+
+// LookupSkill implements workflow.SkillCatalog.
+func (r *Registry) LookupSkill(name string, version int) (workflow.SkillSpec, bool) {
+	k, ok := r.skills[workflow.SkillSpec{Name: name, Version: version}.Ref()]
+	return k, ok
 }
 
 // Clone returns a copy that can be extended without changing r.
@@ -89,6 +99,9 @@ func (r *Registry) Clone() *Registry {
 	}
 	for k, v := range r.latest {
 		c.latest[k] = v
+	}
+	for k, v := range r.skills {
+		c.skills[k] = v
 	}
 	return c
 }

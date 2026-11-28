@@ -183,6 +183,28 @@ var migrations = []string{
 		name TEXT PRIMARY KEY,
 		removed_at INTEGER NOT NULL
 	);`,
+	`CREATE TABLE skill_versions (
+		name TEXT NOT NULL,
+		version INTEGER NOT NULL,
+		description TEXT NOT NULL,
+		source_dir TEXT NOT NULL,
+		skipped_json TEXT NOT NULL,
+		content_hash TEXT NOT NULL,
+		approved_by TEXT NOT NULL,
+		created_at INTEGER NOT NULL,
+		PRIMARY KEY (name, version)
+	);
+	CREATE TABLE skill_files (
+		name TEXT NOT NULL,
+		version INTEGER NOT NULL,
+		path TEXT NOT NULL,
+		content BLOB NOT NULL,
+		PRIMARY KEY (name, version, path)
+	);
+	CREATE TABLE skills_removed (
+		name TEXT PRIMARY KEY,
+		removed_at INTEGER NOT NULL
+	);`,
 }
 
 // Open opens (creating if needed) the database at path and applies

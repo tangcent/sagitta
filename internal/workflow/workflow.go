@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/tangcent/sagitta/internal/coderun"
@@ -86,7 +87,7 @@ func CodeEffect(c CodeStep, cat Catalog) Effect {
 			e = x
 		}
 	}
-	if len(c.Permissions.Hosts) > 0 || len(c.Permissions.ReadPaths) > 0 {
+	if len(c.Permissions.Hosts) > 0 || len(c.Permissions.ReadPaths) > 0 || len(c.Permissions.Skills) > 0 {
 		raise(EffectRead)
 	}
 	if len(c.Permissions.WriteHosts) > 0 {
@@ -194,6 +195,67 @@ type ToolInfo struct {
 
 // Ref returns "name@version".
 func (o OpSpec) Ref() string { return o.Name + "@" + o.Version }
+
+// SkillSpec describes one stored skill version: a copy of an installed
+// skill's text files taken when it was added.
+type SkillSpec struct {
+	Name        string `json:"name"`
+	Version     int    `json:"version"`
+	Description string `json:"description"`
+	// SourceDir is the folder the copy was taken from. Later changes
+	// there do not reach this version.
+	SourceDir   string `json:"source_dir"`
+	Files       int    `json:"files"`
+	ContentHash string `json:"content_hash"`
+	// Removed is set once the user removed the skill: new workflows
+	// cannot pin it, and tasks that pin it keep their approved copy.
+	Removed bool `json:"removed,omitempty"`
+}
+
+// Ref returns "name@version".
+func (k SkillSpec) Ref() string { return fmt.Sprintf("%s@%d", k.Name, k.Version) }
+
+// SkillCatalog resolves stored skill versions. A catalog that does not
+// implement it has no skills.
+type SkillCatalog interface {
+	LookupSkill(name string, version int) (SkillSpec, bool)
+}
+
+// LookupSkill resolves "name@version" in cat.
+func LookupSkill(cat Catalog, ref string) (SkillSpec, bool) {
+	sc, ok := cat.(SkillCatalog)
+	if !ok {
+		return SkillSpec{}, false
+	}
+	name, ver := SplitOp(ref)
+	n, err := strconv.Atoi(ver)
+	if err != nil || n < 1 {
+		return SkillSpec{}, false
+	}
+	return sc.LookupSkill(name, n)
+}
+
+// CheckSkills lists the problems with the skills a permission list pins:
+// each must be a stored, not removed, version, listed once.
+func CheckSkills(p coderun.Permissions, cat Catalog) []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, ref := range p.Skills {
+		if seen[ref] {
+			out = append(out, fmt.Sprintf("skill %q is listed twice", ref))
+			continue
+		}
+		seen[ref] = true
+		k, ok := LookupSkill(cat, ref)
+		switch {
+		case !ok:
+			out = append(out, fmt.Sprintf("unknown skill %q; installed skills are added with `sagitta skill add <folder>`, and `sagitta skill list` shows their versions", ref))
+		case k.Removed:
+			out = append(out, fmt.Sprintf("skill %s was removed; add it again with `sagitta skill add %s`", k.Name, k.SourceDir))
+		}
+	}
+	return out
+}
 
 // Catalog resolves operation references.
 type Catalog interface {
@@ -336,6 +398,9 @@ func Validate(d Definition, cat Catalog) (Definition, error) {
 					continue
 				}
 				s.Code.Permissions.Ops[j] = spec.Ref()
+			}
+			for _, p := range CheckSkills(s.Code.Permissions, cat) {
+				fail("%s: code.permissions.skills: %s", where, p)
 			}
 			sc, err := schema.Parse(s.Code.OutputSchema)
 			if err != nil {
@@ -543,7 +608,10 @@ type Review struct {
 	// CLIs are the curated command-line programs the workflow runs, by
 	// integration name. Each must be installed and signed in before
 	// registration.
-	CLIs        []string `json:"clis,omitempty"`
+	CLIs []string `json:"clis,omitempty"`
+	// Skills are the stored skill versions whose files the workflow's
+	// code reads, as "name@version".
+	Skills      []string `json:"skills,omitempty"`
 	ContentHash string   `json:"content_hash"`
 }
 
@@ -569,6 +637,7 @@ func BuildReview(d Definition, cat Catalog) Review {
 	deps := map[string]bool{}
 	conns := map[string]bool{}
 	clis := map[string]bool{}
+	skills := map[string]bool{}
 	useCLI := func(ref string) {
 		name, ver := SplitOp(ref)
 		if spec, ok := cat.Lookup(name, ver); ok && spec.CLI != nil {
@@ -593,6 +662,9 @@ func BuildReview(d Definition, cat Catalog) Review {
 			}
 			for _, c := range p.Connections {
 				conns[c] = true
+			}
+			for _, k := range p.Skills {
+				skills[k] = true
 			}
 			r.Code = append(r.Code, ReviewCode{ID: s.ID, Source: s.Code.Source, Permissions: p})
 		} else if s.Model != nil {
@@ -640,6 +712,9 @@ func BuildReview(d Definition, cat Catalog) Review {
 				for _, c := range spec.Tool.Permissions.Connections {
 					conns[c] = true
 				}
+				for _, k := range spec.Tool.Permissions.Skills {
+					skills[k] = true
+				}
 			}
 		}
 		r.Steps = append(r.Steps, rs)
@@ -656,6 +731,10 @@ func BuildReview(d Definition, cat Catalog) Review {
 		r.CLIs = append(r.CLIs, k)
 	}
 	sort.Strings(r.CLIs)
+	for k := range skills {
+		r.Skills = append(r.Skills, k)
+	}
+	sort.Strings(r.Skills)
 	return r
 }
 
@@ -671,6 +750,13 @@ func PermissionEffects(p coderun.Permissions, cat Catalog) []string {
 	}
 	for _, f := range p.ReadPaths {
 		out = append(out, fmt.Sprintf("(read): read files in %s", f))
+	}
+	for _, ref := range p.Skills {
+		line := fmt.Sprintf("(read): read the files of skill %s", ref)
+		if k, ok := LookupSkill(cat, ref); ok {
+			line += fmt.Sprintf(", a copy of %d files taken from %s when it was added", k.Files, k.SourceDir)
+		}
+		out = append(out, line)
 	}
 	for _, o := range p.Ops {
 		name, ver := SplitOp(o)
