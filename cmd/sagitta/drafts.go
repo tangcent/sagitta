@@ -246,6 +246,7 @@ func printTestResult(w io.Writer, r runner.Result) {
 			extra = "  error: " + s.Error
 		}
 		fmt.Fprintf(w, "    %d. %-14s %-24s %s%s\n", s.Index+1, s.ID, s.Uses, s.Status, extra)
+		printCodeActivity(w, s.Calls, s.Logs)
 	}
 	for _, o := range r.Outputs {
 		b, _ := json.Marshal(o)

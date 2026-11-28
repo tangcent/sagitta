@@ -50,9 +50,12 @@ var ErrNoIsolation = errors.New("generated code needs platform isolation (macOS 
 // Permissions is what a code step's version declares it may access.
 // Anything not listed is denied.
 type Permissions struct {
-	// Hosts the code may fetch over HTTPS: "host" (port 443) or
-	// "host:port". No wildcards.
+	// Hosts the code may read over HTTPS with GET or HEAD: "host" (port
+	// 443) or "host:port". No wildcards.
 	Hosts []string `json:"hosts,omitempty"`
+	// WriteHosts may also be sent other methods (POST, PUT, DELETE...),
+	// which can change things outside Sagitta.
+	WriteHosts []string `json:"write_hosts,omitempty"`
 	// ReadPaths are absolute files or directories the code may read.
 	ReadPaths []string `json:"read_paths,omitempty"`
 	// Ops are registered operations ("name@version") the code may call.
@@ -69,7 +72,7 @@ var (
 // Validate checks the permission list itself.
 func (p Permissions) Validate() error {
 	var problems []string
-	for _, h := range p.Hosts {
+	for _, h := range append(append([]string{}, p.Hosts...), p.WriteHosts...) {
 		if !hostPattern.MatchString(h) {
 			problems = append(problems, fmt.Sprintf("host %q must be a lowercase host name or host:port, without scheme or wildcard", h))
 		}
@@ -330,7 +333,11 @@ func (h *host) call(ctx context.Context, kind string, args json.RawMessage) (jso
 		if err != nil {
 			return nil, fail(fmt.Errorf("invalid URL: %v", err))
 		}
-		if reason := h.hostDenied(u); reason != "" {
+		if a.Method == "" {
+			a.Method = "GET"
+		}
+		a.Method = strings.ToUpper(a.Method)
+		if reason := h.hostDenied(u, a.Method); reason != "" {
 			return nil, deny("%s", reason)
 		}
 		v, status, err := h.fetch(ctx, u, a.Method, a.Headers, a.Body, deny)
@@ -406,8 +413,8 @@ func (h *host) call(ctx context.Context, kind string, args json.RawMessage) (jso
 	return nil, fail(fmt.Errorf("unknown host call %q", kind))
 }
 
-// hostDenied returns why a URL may not be fetched, or "".
-func (h *host) hostDenied(u *url.URL) string {
+// hostDenied returns why a URL may not be fetched with method, or "".
+func (h *host) hostDenied(u *url.URL, method string) string {
 	if u.Scheme != "https" {
 		return fmt.Sprintf("only https URLs may be fetched, not %q", u.Scheme)
 	}
@@ -416,27 +423,33 @@ func (h *host) hostDenied(u *url.URL) string {
 	}
 	name := strings.ToLower(u.Hostname())
 	port := u.Port()
-	for _, p := range h.perms.Hosts {
-		ph, pp, hasPort := strings.Cut(p, ":")
-		if ph != name {
-			continue
+	match := func(list []string) bool {
+		for _, p := range list {
+			ph, pp, hasPort := strings.Cut(p, ":")
+			if ph == name && ((!hasPort && (port == "" || port == "443")) || (hasPort && pp == port)) {
+				return true
+			}
 		}
-		if (!hasPort && (port == "" || port == "443")) || (hasPort && pp == port) {
+		return false
+	}
+	if match(h.perms.WriteHosts) {
+		return ""
+	}
+	if match(h.perms.Hosts) {
+		if method == "GET" || method == "HEAD" {
 			return ""
 		}
+		return fmt.Sprintf("host %s is declared read-only (GET and HEAD); %s needs it in write_hosts", u.Host, method)
 	}
 	return fmt.Sprintf("host %s is not in this step's permissions", u.Host)
 }
 
 func (h *host) fetch(ctx context.Context, u *url.URL, method string, headers map[string]string, body *string, deny func(string, ...any) error) (json.RawMessage, int, error) {
-	if method == "" {
-		method = "GET"
-	}
 	var rd io.Reader
 	if body != nil {
 		rd = strings.NewReader(*body)
 	}
-	req, err := http.NewRequestWithContext(ctx, strings.ToUpper(method), u.String(), rd)
+	req, err := http.NewRequestWithContext(ctx, method, u.String(), rd)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -453,7 +466,7 @@ func (h *host) fetch(ctx context.Context, u *url.URL, method string, headers map
 		if len(via) >= 5 {
 			return errors.New("too many redirects")
 		}
-		if reason := h.hostDenied(r.URL); reason != "" {
+		if reason := h.hostDenied(r.URL, r.Method); reason != "" {
 			redirectDenied = deny("redirect to %s: %s", r.URL.Redacted(), reason)
 			return redirectDenied
 		}

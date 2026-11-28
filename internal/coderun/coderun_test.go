@@ -302,6 +302,23 @@ func TestFailures(t *testing.T) {
 }
 
 func TestHostMatching(t *testing.T) {
+	ro := &host{perms: Permissions{Hosts: []string{"api.github.com"}, WriteHosts: []string{"hooks.example.com"}}}
+	for _, c := range []struct {
+		url, method string
+		ok          bool
+	}{
+		{"https://api.github.com/x", "GET", true},
+		{"https://api.github.com/x", "HEAD", true},
+		{"https://api.github.com/x", "POST", false},
+		{"https://api.github.com/x", "DELETE", false},
+		{"https://hooks.example.com/x", "POST", true},
+		{"https://hooks.example.com/x", "GET", true},
+	} {
+		u, _ := url.Parse(c.url)
+		if got := ro.hostDenied(u, c.method) == ""; got != c.ok {
+			t.Errorf("%s %s: allowed=%v, want %v", c.method, c.url, got, c.ok)
+		}
+	}
 	h := &host{perms: Permissions{Hosts: []string{"api.github.com", "localhost:8443"}}}
 	for raw, ok := range map[string]bool{
 		"https://api.github.com/repos":      true,
@@ -316,7 +333,7 @@ func TestHostMatching(t *testing.T) {
 		"https://user:pw@api.github.com/x":  false,
 	} {
 		u, _ := url.Parse(raw)
-		if got := h.hostDenied(u) == ""; got != ok {
+		if got := h.hostDenied(u, "GET") == ""; got != ok {
 			t.Errorf("%s: allowed=%v, want %v", raw, got, ok)
 		}
 	}

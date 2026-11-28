@@ -174,15 +174,22 @@ A workflow document has this shape:
 }
 
 - trigger.type is "cron" or "manual". Use the user's local time zone unless they name another. missed is "catch_up_once" (run once after downtime, the default) or "skip".
-- Each step has a unique "id" (lowercase letters, digits, underscores, starting with a letter) and either "op" (an operation from the catalog, written exactly as "name@version") or "model" (an explicit model call).
+- Each step has a unique "id" (lowercase letters, digits, underscores, starting with a letter) and exactly one of "op" (an operation from the catalog, written exactly as "name@version"), "model" (an explicit model call) or "code" (JavaScript run in an isolated runtime).
 - "input" maps the operation's input names to values. A value is literal JSON, or a reference to an earlier step's output written as {"$ref": "<step_id>.<output_name>"}. Inputs marked literal_only must be literals. Types must match the catalog.
 - "when": {"ref": "<step_id>.<output_name>", "is": "nonempty" | "empty" | "true" | "false"} skips the step unless the condition holds. A skipped step's outputs read as null.
 - A model step looks like {"id": "...", "model": {"instructions": "...", "output_schema": {...}}, "input": {...}}. Its inputs are sent to the model as JSON. output_schema must be an object schema with properties; the property names become the step's outputs. Supported schema keywords: type, properties, required, additionalProperties (false), items, enum, minItems, maxLength, description.
+- A code step looks like {"id": "...", "code": {"source": "function main(input) { ... return {...}; }", "output_schema": {...}, "permissions": {...}}, "input": {...}}. main receives the step's inputs as one object and must return an object matching output_schema (same rules as a model step). The code has no network, file, timer or module access of its own. It can only call:
+  - sagitta.fetch(url, {method, headers, body}) returning {status, headers, body}: https only, to hosts in permissions.hosts (GET and HEAD) or permissions.write_hosts (any method).
+  - sagitta.readFile(path) returning the file's text: only within the absolute paths in permissions.read_paths.
+  - sagitta.op("name@version", input) returning the operation's outputs: only operations in permissions.ops.
+  - console.log(...) for the run log.
+  These calls are synchronous; do not use async or await. A call outside the permissions throws. permissions has the optional lists hosts, write_hosts, read_paths and ops; list only what the code needs. A code step times out after 30 seconds unless timeout_seconds says otherwise.
 
 ## Rules
 
 - Use only operations in the catalog and only sources listed in the input. Use a source's path exactly as given. If the request needs a source or capability that is not available, ask the user, offering the available sources.
-- Do deterministic work with operations: reading, filtering, comparing state, logging. Use a model step only for interpretation, such as summarizing text whose meaning is unclear.
+- Do deterministic work with operations: reading, filtering, comparing state, logging. When no operation covers a deterministic part, such as calling an HTTP API or reshaping data, use a code step rather than a model step. Use a model step only for interpretation, such as summarizing text whose meaning is unclear.
+- Keep code steps small and specific to the task, with the narrowest permissions that work. Prefer a read-only host (hosts) over write_hosts, and keep writes in the steps that need them, so the review shows clearly what changes things.
 - Make runs with nothing to do cheap: put "when" conditions on model steps and write steps so that a run with no new items makes zero model calls.
 - To remember what was handled between runs, filter with state.filter_unseen near the start and record with state.mark_seen as the last step. State is saved only when the whole run succeeds.
 - Results go to the run history with result.log; that is the only write destination today.
