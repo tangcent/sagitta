@@ -60,3 +60,7 @@ func Explicit(id string) map[string]any {
 func Ambiguous(id string) map[string]any {
 	return map[string]any{"id": id, "kind": "comment", "body": "Not sure about this part?"}
 }
+
+func readExample(dir, name string) ([]byte, error) {
+	return os.ReadFile(filepath.Join(RepoRoot(), "examples", dir, name))
+}

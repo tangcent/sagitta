@@ -1,0 +1,64 @@
+{
+  "name": "github.pr_status",
+  "description": "Read a GitHub pull request's state and whether every check run passed on its current head commit.",
+  "inputs": {
+    "api": {
+      "type": "string",
+      "required": true,
+      "description": "API base URL, e.g. https://api.github.com"
+    },
+    "repo": {
+      "type": "string",
+      "required": true,
+      "description": "owner/name"
+    },
+    "number": {
+      "type": "number",
+      "required": true,
+      "description": "pull request number"
+    }
+  },
+  "output_schema": {
+    "type": "object",
+    "required": [
+      "head_sha",
+      "open",
+      "checks",
+      "ready",
+      "failures",
+      "summary"
+    ],
+    "properties": {
+      "head_sha": {
+        "type": "string"
+      },
+      "open": {
+        "type": "boolean"
+      },
+      "checks": {
+        "type": "string",
+        "enum": [
+          "pending",
+          "success",
+          "failure"
+        ]
+      },
+      "ready": {
+        "type": "boolean"
+      },
+      "failures": {
+        "type": "array"
+      },
+      "summary": {
+        "type": "string"
+      }
+    }
+  },
+  "source": "// Read a pull request's state and the combined result of its check runs\n// for the current head commit. Read-only: GET requests only.\nfunction main(input) {\n  const base = input.api + \"/repos/\" + input.repo;\n  const get = (path) => {\n    const r = sagitta.fetch(base + path, {headers: {\"Accept\": \"application/vnd.github+json\"}});\n    if (r.status !== 200) {\n      throw new Error(\"GET \" + path + \" returned \" + r.status);\n    }\n    return JSON.parse(r.body);\n  };\n  const pr = get(\"/pulls/\" + input.number);\n  const sha = pr.head.sha;\n  const runs = get(\"/commits/\" + sha + \"/check-runs\").check_runs || [];\n\n  const bad = [\"failure\", \"cancelled\", \"timed_out\", \"action_required\", \"startup_failure\"];\n  const good = [\"success\", \"neutral\", \"skipped\"];\n  let checks = \"pending\";\n  if (runs.some(r => r.status === \"completed\" && bad.includes(r.conclusion))) {\n    checks = \"failure\";\n  } else if (runs.length > 0 && runs.every(r => r.status === \"completed\" && good.includes(r.conclusion))) {\n    checks = \"success\";\n  }\n  const failed = runs.filter(r => r.status === \"completed\" && bad.includes(r.conclusion)).map(r => r.name);\n  const open = pr.state === \"open\" && !pr.merged;\n\n  return {\n    head_sha: sha,\n    open: open,\n    checks: checks,\n    // Ready means: still open, every check passed on this exact commit, and\n    // GitHub does not report a conflict.\n    ready: open && checks === \"success\" && pr.mergeable !== false,\n    // One item per failing head commit, so a workflow can report each\n    // failure once with state.filter_unseen.\n    failures: open && checks === \"failure\" ? [{id: sha, failed_checks: failed}] : [],\n    summary: \"#\" + input.number + \" at \" + sha.slice(0, 7) + \": \" + (pr.merged ? \"merged\" : pr.state) + \", checks \" + checks,\n  };\n}\n",
+  "permissions": {
+    "hosts": [
+      "__GITHUB_HOST__"
+    ]
+  },
+  "safe_to_repeat": true
+}
