@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"time"
 )
 
 // DefaultLabel is the launch agent label.
@@ -86,14 +87,36 @@ func (a Agent) Install() (string, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return "", err
 	}
-	_ = exec.Command("launchctl", "bootout", domain()+"/"+a.Label).Run()
+	a.unload()
 	if err := os.WriteFile(path, []byte(a.Plist()), 0o644); err != nil {
 		return "", err
 	}
-	if out, err := exec.Command("launchctl", "bootstrap", domain(), path).CombinedOutput(); err != nil {
-		return path, fmt.Errorf("launchctl bootstrap: %v: %s", err, bytes.TrimSpace(out))
+	// launchd can still refuse the new job for a moment after the old one
+	// is gone (bootstrap error 5), so retry briefly.
+	var out []byte
+	for attempt := 0; ; attempt++ {
+		out, err = exec.Command("launchctl", "bootstrap", domain(), path).CombinedOutput()
+		if err == nil {
+			return path, nil
+		}
+		if attempt == 10 {
+			return path, fmt.Errorf("launchctl bootstrap: %v: %s", err, bytes.TrimSpace(out))
+		}
+		time.Sleep(500 * time.Millisecond)
 	}
-	return path, nil
+}
+
+// unload boots out an installed agent and waits until launchd has removed
+// it: bootout returns while the old job is still shutting down, and a
+// bootstrap of the same label in that window fails.
+func (a Agent) unload() {
+	if !a.Loaded() {
+		return
+	}
+	_ = exec.Command("launchctl", "bootout", domain()+"/"+a.Label).Run()
+	for i := 0; i < 40 && a.Loaded(); i++ {
+		time.Sleep(250 * time.Millisecond)
+	}
 }
 
 // Uninstall unloads the agent and removes its plist.
@@ -102,7 +125,7 @@ func (a Agent) Uninstall() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	_ = exec.Command("launchctl", "bootout", domain()+"/"+a.Label).Run()
+	a.unload()
 	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
 		return path, err
 	}
