@@ -12,11 +12,13 @@ import (
 
 	"github.com/tangcent/sagitta/internal/coderun"
 	"github.com/tangcent/sagitta/internal/runner"
+	"github.com/tangcent/sagitta/internal/testutil"
 	"github.com/tangcent/sagitta/internal/workflow"
 )
 
 // The test binary is also the code worker.
 func TestMain(m *testing.M) {
+	testutil.RunFakeMCPIfAsked()
 	if coderun.IsWorker() {
 		if err := coderun.Worker(os.Stdin, os.Stdout); err != nil {
 			fmt.Fprintln(os.Stderr, err)

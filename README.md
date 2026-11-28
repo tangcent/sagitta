@@ -2,7 +2,7 @@
 
 Sagitta is a local-first automation project for turning natural-language requests into inspectable workflows. An LLM helps work out the steps when you create or change a task. A background service then runs the saved workflow when its trigger fires.
 
-**Status** — Early implementation. Stages 1 to 3 of the [implementation plan](docs/implementation-plan.md) work from the CLI: plan a task from plain words in your agent session, review and register it, and let the background service run it on schedule. Workflows can include reviewed, sandboxed JavaScript and reuse versioned tools. Workflows can call GitHub with your credential, which Sagitta keeps by reference and never shows the code. Agents can drive drafts through the Sagitta skill or the MCP server (`sagitta install skills`, `sagitta install mcp`). Other integrations, the install script, the web dashboard and the desktop app described below are still design.
+**Status** — Early implementation. Stages 1 to 3 of the [implementation plan](docs/implementation-plan.md) work from the CLI: plan a task from plain words in your agent session, review and register it, and let the background service run it on schedule. Workflows can include reviewed, sandboxed JavaScript and reuse versioned tools. Workflows can call GitHub with your credential, which Sagitta keeps by reference and never shows the code. Agents can drive drafts through the Sagitta skill or the MCP server (`sagitta install skills`, `sagitta install mcp`). Workflows can call tools on MCP servers you register (`sagitta mcp-server add`). Other integrations, the install script, the web dashboard and the desktop app described below are still design.
 
 ## Install
 
@@ -150,6 +150,13 @@ To let an agent client create tasks for you, add the skill, the MCP server, or b
 ```sh
 ./sagitta install skills      # writes ~/.claude/skills/sagitta/SKILL.md; --dir for another client
 ./sagitta install mcp         # prints the command that adds the server to Claude Code or Codex
+```
+
+Workflows can also call the tools of an MCP server you register. Review the tools first, then add the server. It runs as you, outside the code sandbox, whenever a task calls one of its tools:
+
+```sh
+./sagitta mcp-server review tracker --env API_TOKEN=keychain:tracker-token -- tracker-mcp --stdio
+./sagitta mcp-server add tracker --env API_TOKEN=keychain:tracker-token -- tracker-mcp --stdio
 ```
 
 Workflows that call GitHub need a GitHub connection. Store a fine-grained token in your keychain and connect it; Sagitta keeps only the reference:

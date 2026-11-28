@@ -270,3 +270,10 @@ func (c *mcpClient) tool(name string, args map[string]any) (map[string]any, bool
 	isErr, _ := r["isError"].(bool)
 	return sc, isErr
 }
+
+func TestGlobalsStopAtDoubleDash(t *testing.T) {
+	g, rest, err := splitGlobals([]string{"mcp-server", "add", "x", "--json", "--", "/bin/srv", "--home=/elsewhere", "--json"})
+	if err != nil || !g.json || strings.Contains(g.home, "elsewhere") || strings.Join(rest, " ") != "mcp-server add x -- /bin/srv --home=/elsewhere --json" {
+		t.Fatalf("globals %+v, rest %q, %v", g, rest, err)
+	}
+}
