@@ -71,6 +71,7 @@ Agents such as Claude and Codex can use either integration to relay requests for
 
 ## Documentation
 
+- [Branch and commit conventions](.skills/git-commit/SKILL.md)
 - [Architecture](docs/architecture.md)
 - [Task creation and user interaction](docs/task-creation.md)
 - [Task management and tool catalog](docs/task-management.md)

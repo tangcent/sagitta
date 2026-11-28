@@ -1,0 +1,158 @@
+name: 'Auto Label PR'
+
+on:
+  pull_request_target:
+    types: [ opened, synchronize, reopened, edited ]
+
+permissions:
+  issues: write
+  pull-requests: write
+
+# Serialize runs per PR so two overlapping checks cannot both post a comment.
+concurrency:
+  group: auto-label-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  label-pr:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check branch, title and commits
+        uses: actions/github-script@v7
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          script: |
+            const { issue: { number }, repo: { owner, repo } } = context;
+            const pr = context.payload.pull_request;
+            const marker = `<!-- sagitta:auto-label:pr-${number} -->`;
+
+            // One format-status comment per PR: re-runs edit it instead of
+            // appending another copy of the same error.
+            async function findStatusComment() {
+              const comments = await github.paginate(github.rest.issues.listComments, {
+                owner, repo, issue_number: number, per_page: 100
+              });
+              return comments.find(c => c.user?.type === 'Bot' && c.body?.includes(marker));
+            }
+
+            const typeToLabel = {
+              'feat': 'type: new feature',
+              'fix': 'type: bug',
+              'refactor': 'type: enhancement',
+              'enhance': 'type: enhancement',
+              'perf': 'type: enhancement',
+              'docs': 'type: doc',
+              'test': 'type: test',
+              'build': 'type: chore',
+              'chore': 'type: chore',
+              'style': 'type: chore',
+              'amend': 'type: amend',
+              'release': 'release'
+            };
+
+            const types = Object.keys(typeToLabel);
+            const subjectPattern = new RegExp(`^(${types.join('|')})(\\([a-z0-9-]+\\))?!?: \\S.+$`);
+            const releasePattern = /^release\s+v?\d+\.\d+\.\d+$/;
+            const branchPattern = new RegExp(`^(${types.join('|')})/[a-z0-9]+(-[a-z0-9]+)*$`);
+            const releaseBranchPattern = /^release\/v?\d+\.\d+\.\d+$/;
+            const subjectOk = message => subjectPattern.test(message) || releasePattern.test(message);
+            const branchOk = branch => branchPattern.test(branch) || releaseBranchPattern.test(branch);
+
+            // Dependency bots do not follow this format; do not nag them.
+            const isBot = /\[bot\]$/.test(pr.user?.login || '');
+
+            const commits = await github.paginate(github.rest.pulls.listCommits, {
+              owner, repo, pull_number: number, per_page: 100
+            });
+
+            const problems = [];
+            if (!isBot) {
+              if (!branchOk(pr.head.ref)) {
+                problems.push(`- Branch \`${pr.head.ref}\` should be \`<type>/<slug>\`, e.g. \`fix/cron-missed-trigger\`.`);
+              }
+              if (!subjectOk(pr.title)) {
+                problems.push(`- PR title \`${pr.title}\` should be \`<type>(<scope>): <subject>\`.`);
+              }
+              const invalid = commits
+                .map(commit => commit.commit.message.split('\n')[0])
+                .filter(message => !subjectOk(message));
+              if (invalid.length) {
+                problems.push(['- Commits that do not match the format:', ...invalid.map(message => `  - \`${message}\``)].join('\n'));
+              }
+            }
+
+            // The PR title is what lands on main after a squash merge, so its
+            // type wins; fall back to the first valid commit while the title is
+            // still being fixed.
+            let type;
+            if (subjectOk(pr.title)) {
+              type = releasePattern.test(pr.title) ? 'release' : pr.title.match(subjectPattern)[1];
+            } else {
+              const firstValid = commits.find(commit => subjectOk(commit.commit.message.split('\n')[0]));
+              if (firstValid) {
+                const message = firstValid.commit.message.split('\n')[0];
+                type = releasePattern.test(message) ? 'release' : message.match(subjectPattern)[1];
+              }
+            }
+
+            const { data: currentLabels } = await github.rest.issues.listLabelsOnIssue({
+              owner, repo, issue_number: number
+            });
+
+            if (type) {
+              const labelToAdd = typeToLabel[type];
+              const labelExists = currentLabels.some(label => label.name === labelToAdd);
+              if (!labelExists) {
+                for (const label of currentLabels) {
+                  if (label.name.startsWith('type:') && label.name !== labelToAdd) {
+                    await github.rest.issues.removeLabel({
+                      owner, repo, issue_number: number, name: label.name
+                    });
+                  }
+                }
+                await github.rest.issues.addLabels({
+                  owner, repo, issue_number: number, labels: [labelToAdd]
+                });
+              }
+            }
+
+            const existing = await findStatusComment();
+            if (!problems.length) {
+              if (existing) {
+                await github.rest.issues.deleteComment({
+                  owner, repo, comment_id: existing.id
+                });
+              }
+              return;
+            }
+
+            const body = `${marker}
+            Some PR conventions are not met.
+
+            ${problems.join('\n')}
+
+            Format:
+            \`\`\`
+            branch:      type/short-kebab-slug
+            PR title:    type(scope): subject
+            commit:      type(scope): subject
+            \`\`\`
+
+            Types: ${types.map(t => `\`${t}\``).join(', ')}. See \`.skills/git-commit/SKILL.md\`.
+
+            Fix a pushed commit with:
+            \`\`\`bash
+            git commit --amend            # or: git rebase -i HEAD~n
+            git push --force-with-lease   # own PR branch only
+            \`\`\`
+            `;
+
+            if (existing) {
+              await github.rest.issues.updateComment({
+                owner, repo, comment_id: existing.id, body
+              });
+            } else {
+              await github.rest.issues.createComment({
+                owner, repo, issue_number: number, body
+              });
+            }
