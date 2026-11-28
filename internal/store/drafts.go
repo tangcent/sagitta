@@ -47,7 +47,10 @@ type DraftBody struct {
 	Review       json.RawMessage `json:"review,omitempty"`
 	// Tools are reusable tools proposed with the workflow; registering the
 	// draft publishes them.
-	Tools   json.RawMessage `json:"tools,omitempty"`
+	Tools json.RawMessage `json:"tools,omitempty"`
+	// Need is a capability the planner asked for that is not installed
+	// yet, while the user decides.
+	Need    json.RawMessage `json:"need,omitempty"`
 	Planner PlannerUsage    `json:"planner"`
 	Error   string          `json:"error,omitempty"`
 }

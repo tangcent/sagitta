@@ -6,6 +6,8 @@ const Instructions = `Sagitta plans a task once and then runs it on a schedule w
 2. Follow next_action.type:
    - plan: call draft_brief, plan the workflow yourself following its guide, and call draft_submit.
    - choose: ask the user next_action.message (with next_action.options) and send the reply with draft_answer.
+   - install: tell the user what next_action.install is, why the task needs it, and the two places it can go (installs: only for Sagitta, or system-wide) with their commands. Run the commands only if the user approves; then call draft_recheck. If they decline, call draft_decide with decline.
+   - choose with candidates: ask which candidate to install, then call draft_decide with choose (or decline).
    - sign_in: tell the user which connections to sign in to, using next_action.connections (reason, setup_url and the setup commands they run themselves). Never ask for or handle the credential. When they say they are done, call draft_recheck.
    - review: show the user the review (trigger, steps, effects, code) and ask for approval. Call draft_register only after they approve.
    - none: nothing to do.
@@ -114,8 +116,28 @@ var tools = []tool{
 		Build: func(a *argReader) []string {
 			return []string{"draft", "answer", a.id("draft_id"), "--revision", a.revision(), "--text=" + a.str("text", true)}
 		}},
-	{Name: "draft_recheck", Title: "Recheck sign-ins",
-		Description: "After the user says they completed a sign_in action, check the connections again. The same draft returns to review once all are signed in; if nothing changed, the revision stays the same.",
+	{Name: "draft_require", Title: "Ask for a missing capability",
+		Description: "While planning, ask for a capability the catalog lacks, using a name or capability word from the brief's installable list and the reason the task needs it. The draft then waits with an install or choose action for the user.",
+		Params: []param{pDraft, pRevision,
+			{Name: "capability", Type: "string", Description: "an installable entry's name or one of its capability words", Required: true},
+			{Name: "reason", Type: "string", Description: "why the task needs it, in a few words for the user", Required: true}},
+		Build: func(a *argReader) []string {
+			return []string{"draft", "require", a.id("draft_id"), "--revision", a.revision(), "--capability=" + a.str("capability", true), "--reason=" + a.str("reason", true)}
+		}},
+	{Name: "draft_decide", Title: "Choose or decline an installation",
+		Description: "Send the user's decision on a choose action between installable candidates (choose), or decline an install or choose action so the task is planned without it (decline: true).",
+		Params: []param{pDraft, pRevision,
+			{Name: "choose", Type: "string", Description: "the candidate the user chose"},
+			{Name: "decline", Type: "boolean", Description: "true when the user declines installing anything"}},
+		Build: func(a *argReader) []string {
+			args := []string{"draft", "decide", a.id("draft_id"), "--revision", a.revision()}
+			if d, _ := a.args["decline"].(bool); d {
+				return append(args, "--decline")
+			}
+			return append(args, "--choose", a.id("choose"))
+		}},
+	{Name: "draft_recheck", Title: "Recheck sign-ins or an installation",
+		Description: "After the user says they completed a sign_in or install action, check again. A signed-in draft returns to review; an installed capability is registered and the draft returns to plan. If nothing changed, the revision stays the same.",
 		Params:      []param{pDraft, pRevision},
 		Build: func(a *argReader) []string {
 			return []string{"draft", "recheck", a.id("draft_id"), "--revision", a.revision()}

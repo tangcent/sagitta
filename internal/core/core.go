@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/tangcent/sagitta/internal/catalog"
 	"github.com/tangcent/sagitta/internal/coderun"
 	"github.com/tangcent/sagitta/internal/cron"
 	"github.com/tangcent/sagitta/internal/model"
@@ -78,6 +79,9 @@ type Config struct {
 	// Code configures the isolated code runtime (tests set the worker and
 	// HTTP client).
 	Code coderun.Config
+	// Catalog is what Sagitta can offer to install when a draft needs a
+	// capability that is missing (serve passes catalog.Curated).
+	Catalog []catalog.Entry
 }
 
 // Core coordinates tasks and runs.

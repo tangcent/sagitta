@@ -109,7 +109,7 @@ func TestAgentEntryPoints(t *testing.T) {
 	for _, tl := range m.call("tools/list", map[string]any{})["tools"].([]any) {
 		names = append(names, tl.(map[string]any)["name"].(string))
 	}
-	if !strings.Contains(strings.Join(names, ","), "draft_create,draft_show,draft_brief,draft_submit,draft_answer,draft_recheck,draft_test,draft_register") {
+	if !strings.Contains(strings.Join(names, ","), "draft_create,draft_show,draft_brief,draft_submit,draft_answer,draft_require,draft_decide,draft_recheck,draft_test,draft_register") {
 		t.Fatalf("tools: %v", names)
 	}
 
@@ -155,6 +155,18 @@ func TestAgentEntryPoints(t *testing.T) {
 	}
 	if raw, _ := json.Marshal(run); strings.Contains(string(raw), "ghp_e2e_secret") || strings.Contains(serveLog.String(), "ghp_e2e_secret") {
 		t.Fatal("the token reached the run record or the service log")
+	}
+
+	// An install action over MCP, from the curated catalog, declined.
+	di, _ := m.tool("draft_create", map[string]any{"request": "save the changelog page every day", "planner": "agent"})
+	di, isErr = m.tool("draft_require", map[string]any{"draft_id": di["draft_id"], "revision": di["revision"], "capability": "fetch", "reason": "to read the changelog page"})
+	in, _ := di["next_action"].(map[string]any)["install"].(map[string]any)
+	if isErr || di["next_action"].(map[string]any)["type"] != "install" || in["name"] != "fetch" || !strings.Contains(fmt.Sprint(in["installs"]), filepath.Join(home, "tools", "fetch")) {
+		t.Fatalf("draft_require: %v", di)
+	}
+	di, isErr = m.tool("draft_decide", map[string]any{"draft_id": di["draft_id"], "revision": di["revision"], "decline": true})
+	if isErr || di["next_action"].(map[string]any)["type"] != "plan" {
+		t.Fatalf("draft_decide decline: %v", di)
 	}
 
 	// ---- Skill: the same loop through the CLI, after the user signed out ----

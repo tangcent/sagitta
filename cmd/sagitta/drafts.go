@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"text/tabwriter"
@@ -25,7 +26,7 @@ import (
 
 func draftCmd(g globals, args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: sagitta draft create|show|list|answer|brief|submit|recheck|register|test")
+		return errors.New("usage: sagitta draft create|show|list|answer|brief|submit|require|decide|recheck|register|test")
 	}
 	c := client.New(g.socket())
 	sub := args[0]
@@ -37,6 +38,10 @@ func draftCmd(g globals, args []string) error {
 	plannerMode := fs.String("planner", "", "who plans: service (the configured planner provider) or agent (your agent session); default service if one is configured")
 	file := fs.String("f", "", "workflow JSON file to submit (- for stdin)")
 	summary := fs.String("summary", "", "two or three plain sentences for the person approving the task")
+	capability := fs.String("capability", "", "for require: the catalog entry or capability the task needs")
+	reason := fs.String("reason", "", "for require: why the task needs it")
+	choose := fs.String("choose", "", "for decide: the candidate to install")
+	decline := fs.Bool("decline", false, "for decide: decline installing anything, so the task is planned without it")
 	var toolFiles listFlag
 	fs.Var(&toolFiles, "tool", "a reusable tool JSON file proposed with the workflow (repeatable)")
 	pos, err := parseFlags(fs, args[1:])
@@ -139,7 +144,34 @@ func draftCmd(g globals, args []string) error {
 		if e := needRevision(); e != nil {
 			return e
 		}
-		raw, err = c.Do("POST", "/v1/drafts/"+id+"/recheck", nil, service.DraftAnswer{Revision: *revision}, &d)
+		// For an install action, look the program up on the caller's PATH,
+		// which the service (often started by launchd) does not share.
+		var program string
+		var cur core.DraftView
+		if _, e := c.Do("GET", "/v1/drafts/"+id, nil, nil, &cur); e == nil && cur.NextAction.Install != nil && cur.NextAction.Install.Bin != "" {
+			if p, e := exec.LookPath(cur.NextAction.Install.Bin); e == nil {
+				program, _ = filepath.Abs(p)
+			}
+		}
+		raw, err = c.Do("POST", "/v1/drafts/"+id+"/recheck", nil, service.DraftAnswer{Revision: *revision, Program: program}, &d)
+	case "require":
+		id, e := one()
+		if e != nil {
+			return e
+		}
+		if e := needRevision(); e != nil {
+			return e
+		}
+		raw, err = c.Do("POST", "/v1/drafts/"+id+"/require", nil, service.DraftRequire{Revision: *revision, Capability: *capability, Reason: *reason}, &d)
+	case "decide":
+		id, e := one()
+		if e != nil {
+			return e
+		}
+		if e := needRevision(); e != nil {
+			return e
+		}
+		raw, err = c.Do("POST", "/v1/drafts/"+id+"/decide", nil, service.DraftDecide{Revision: *revision, Choose: *choose, Decline: *decline}, &d)
 	case "register":
 		id, e := one()
 		if e != nil {
@@ -255,6 +287,22 @@ func printDraft(w io.Writer, d core.DraftView) {
 	for _, o := range a.Options {
 		fmt.Fprintf(w, "    - %s\n", o)
 	}
+	for _, cand := range a.Candidates {
+		fmt.Fprintf(w, "    - %s: %s (provides %s)\n", cand.Name, cand.Description, strings.Join(cand.Provides, ", "))
+	}
+	if in := a.Install; in != nil {
+		fmt.Fprintf(w, "    %s (%s): %s\n", in.Title, in.Package, in.Description)
+		fmt.Fprintf(w, "    about: %s\n", in.Homepage)
+		for _, i := range in.Installs {
+			fmt.Fprintf(w, "    to install %s (%s):\n", map[string]string{"sagitta": "only for Sagitta", "system": "system-wide"}[i.Scope], i.Location)
+			for _, cmd := range i.Commands {
+				fmt.Fprintf(w, "      %s\n", cmd)
+			}
+			if i.Note != "" {
+				fmt.Fprintf(w, "      %s\n", i.Note)
+			}
+		}
+	}
 	for _, n := range a.Connections {
 		fmt.Fprintf(w, "    - %s: %s\n", n.Title, n.Reason)
 		fmt.Fprintf(w, "      create the credential: %s\n", n.SetupURL)
@@ -267,6 +315,9 @@ func printDraft(w io.Writer, d core.DraftView) {
 	}
 	if a.Call != "" {
 		fmt.Fprintf(w, "  run: %s\n", a.Call)
+	}
+	if a.Decline != "" {
+		fmt.Fprintf(w, "  or decline: %s\n", a.Decline)
 	}
 	if d.PlannedBy == core.PlanByAgent {
 		fmt.Fprintln(w, "  planner: your agent session")
