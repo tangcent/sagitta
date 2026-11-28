@@ -161,6 +161,15 @@ var migrations = []string{
 		updated_at INTEGER NOT NULL
 	);
 	CREATE INDEX drafts_by_update ON drafts(updated_at);`,
+	`CREATE TABLE tool_versions (
+		name TEXT NOT NULL,
+		version INTEGER NOT NULL,
+		definition_json TEXT NOT NULL,
+		content_hash TEXT NOT NULL,
+		approved_by TEXT NOT NULL,
+		created_at INTEGER NOT NULL,
+		PRIMARY KEY (name, version)
+	);`,
 }
 
 // Open opens (creating if needed) the database at path and applies

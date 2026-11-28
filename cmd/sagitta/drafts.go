@@ -19,6 +19,7 @@ import (
 	"github.com/tangcent/sagitta/internal/planner"
 	"github.com/tangcent/sagitta/internal/runner"
 	"github.com/tangcent/sagitta/internal/service"
+	"github.com/tangcent/sagitta/internal/tools"
 	"github.com/tangcent/sagitta/internal/workflow"
 )
 
@@ -36,6 +37,8 @@ func draftCmd(g globals, args []string) error {
 	plannerMode := fs.String("planner", "", "who plans: service (the configured planner provider) or agent (your agent session); default service if one is configured")
 	file := fs.String("f", "", "workflow JSON file to submit (- for stdin)")
 	summary := fs.String("summary", "", "two or three plain sentences for the person approving the task")
+	var toolFiles listFlag
+	fs.Var(&toolFiles, "tool", "a reusable tool JSON file proposed with the workflow (repeatable)")
 	pos, err := parseFlags(fs, args[1:])
 	if err != nil {
 		return err
@@ -104,7 +107,15 @@ func draftCmd(g globals, args []string) error {
 		if err := dec.Decode(&def); err != nil {
 			return fmt.Errorf("%s is not a valid workflow document: %v", *file, err)
 		}
-		raw, err = c.Do("POST", "/v1/drafts/"+id+"/submit", nil, service.DraftSubmit{Revision: *revision, Summary: *summary, Workflow: def}, &d)
+		var proposed []tools.Def
+		for _, f := range toolFiles {
+			td, terr := readTool(f)
+			if terr != nil {
+				return terr
+			}
+			proposed = append(proposed, td)
+		}
+		raw, err = c.Do("POST", "/v1/drafts/"+id+"/submit", nil, service.DraftSubmit{Revision: *revision, Summary: *summary, Workflow: def, Tools: proposed}, &d)
 	case "show":
 		id, e := one()
 		if e != nil {
@@ -198,6 +209,17 @@ func printDraft(w io.Writer, d core.DraftView) {
 	}
 	if d.Summary != "" {
 		fmt.Fprintf(w, "  summary: %s\n", d.Summary)
+	}
+	if d.State != "registered" {
+		for _, t := range d.Tools {
+			fmt.Fprintln(w)
+			if t.Existing {
+				fmt.Fprintf(w, "Uses the published tool %s unchanged.\n", t.Review.Ref)
+				continue
+			}
+			fmt.Fprintln(w, "New reusable tool, published when you register this draft:")
+			printToolReview(w, t.Review, false)
+		}
 	}
 	if d.Review != nil && d.State != "registered" {
 		fmt.Fprintln(w)

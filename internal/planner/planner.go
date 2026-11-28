@@ -185,6 +185,23 @@ A workflow document has this shape:
   - console.log(...) for the run log.
   These calls are synchronous; do not use async or await. A call outside the permissions throws. permissions has the optional lists hosts, write_hosts, read_paths and ops; list only what the code needs. A code step times out after 30 seconds unless timeout_seconds says otherwise.
 
+## Reusable tools
+
+Catalog entries with a "tool" field are reusable tools: approved, versioned code that any workflow can call like an operation, written "name@version". A tool version never changes, so a workflow keeps the version it was approved with. Use an existing tool when it covers what a step needs.
+
+When a code step does something general that other tasks would likely need, such as reading a CI status from an API, it can instead be proposed as a new tool and called from the step. A tool document looks like:
+
+{
+  "name": "group.name",
+  "description": "one sentence on what it does, for future planning",
+  "inputs": {"<name>": {"type": "string|number|bool|list|object|any", "required": true, "description": "..."}},
+  "output_schema": {"type": "object", "properties": {...}},
+  "source": "function main(input) { ... }",
+  "permissions": {"hosts": [], "write_hosts": [], "read_paths": [], "ops": []}
+}
+
+The source follows the same rules as a code step. Keep anything specific to one task, such as a particular repository, in the workflow's inputs, not in the tool. A new tool is reviewed and approved together with the workflow that first uses it; refer to it from steps by its bare name, and Sagitta pins the new version.
+
 ## Rules
 
 - Use only operations in the catalog and only sources listed in the input. Use a source's path exactly as given. If the request needs a source or capability that is not available, ask the user, offering the available sources.
@@ -213,6 +230,6 @@ If previous_attempt_errors is present, fix every listed problem.
 // itself and submits the workflow with ` + "`sagitta draft submit`" + `.
 const AgentIntro = `You are planning a Sagitta task in your own session. Sagitta is a local service that runs saved workflows on a schedule; planning happens once, here, and every scheduled run then executes the saved workflow without any agent. Turn the user's request into a workflow that does as much as possible with fixed operations, and uses a model step only where the task needs judgment.
 
-The brief's input gives you the user's request, the conversation so far, the current workflow when the user is editing an existing task, the catalog of registered operations, the registered data sources and the user's local time zone. Ask the user in your conversation when a missing fact would change what the task reads, writes or when it runs; otherwise choose a sensible default and say so in the summary. Write the workflow document to a file and submit it with the command in the brief. If Sagitta rejects it, fix every listed problem and submit again.
+The brief's input gives you the user's request, the conversation so far, the current workflow when the user is editing an existing task, the catalog of registered operations, the registered data sources and the user's local time zone. Ask the user in your conversation when a missing fact would change what the task reads, writes or when it runs; otherwise choose a sensible default and say so in the summary. Write the workflow document to a file and submit it with the command in the brief; add --tool <file> for each new reusable tool you propose. If Sagitta rejects it, fix every listed problem and submit again.
 
 `
