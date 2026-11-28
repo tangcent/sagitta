@@ -58,6 +58,9 @@
   "permissions": {
     "write_hosts": [
       "__GITHUB_HOST__"
+    ],
+    "connections": [
+      "github"
     ]
   }
 }

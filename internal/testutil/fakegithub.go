@@ -43,6 +43,10 @@ type FakeGitHub struct {
 	// afterStatus runs once after the next check-runs read: it models a
 	// push landing between reading the checks and merging.
 	afterStatus func()
+	// token, when set, is required as "Authorization: Bearer token".
+	token    string
+	requests int
+	refused  int
 }
 
 // NewFakeGitHub starts a fake with an open pull request at head.
@@ -85,6 +89,22 @@ func (f *FakeGitHub) FailGets(n int) {
 	f.failGets = n
 }
 
+// RequireToken makes every request need "Authorization: Bearer token";
+// others get 401, as GitHub answers a bad token.
+func (f *FakeGitHub) RequireToken(token string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.token = token
+}
+
+// Requests returns how many requests arrived and how many were refused
+// for a missing or wrong token.
+func (f *FakeGitHub) Requests() (total, refused int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.requests, f.refused
+}
+
 // Merges returns the merge requests received so far.
 func (f *FakeGitHub) Merges() []MergeCall {
 	f.mu.Lock()
@@ -107,6 +127,16 @@ func (f *FakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(status)
 		_ = json.NewEncoder(w).Encode(v)
+	}
+	f.requests++
+	if f.token != "" && r.Header.Get("Authorization") != "Bearer "+f.token {
+		f.refused++
+		reply(http.StatusUnauthorized, map[string]string{"message": "Bad credentials"})
+		return
+	}
+	if r.Method == http.MethodGet && r.URL.Path == "/user" {
+		reply(200, map[string]string{"login": "octocat"})
+		return
 	}
 	if r.Method == http.MethodGet && f.failGets > 0 {
 		f.failGets--

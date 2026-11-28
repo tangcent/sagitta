@@ -501,7 +501,10 @@ type Review struct {
 	// approval covers exactly this code.
 	Code         []ReviewCode `json:"code,omitempty"`
 	Dependencies []string     `json:"dependencies"`
-	ContentHash  string       `json:"content_hash"`
+	// Connections are the integrations whose credentials the workflow's
+	// code and tools use. Each must be signed in before registration.
+	Connections []string `json:"connections,omitempty"`
+	ContentHash string   `json:"content_hash"`
 }
 
 // ReviewStep is one step in a Review.
@@ -524,6 +527,7 @@ type ReviewCode struct {
 func BuildReview(d Definition, cat Catalog) Review {
 	r := Review{Name: d.Name, Trigger: DescribeTrigger(d.Trigger), ContentHash: ContentHash(d)}
 	deps := map[string]bool{}
+	conns := map[string]bool{}
 	for _, s := range d.Steps {
 		rs := ReviewStep{ID: s.ID}
 		if s.When != nil {
@@ -538,6 +542,9 @@ func BuildReview(d Definition, cat Catalog) Review {
 			}
 			for _, o := range p.Ops {
 				deps[o] = true
+			}
+			for _, c := range p.Connections {
+				conns[c] = true
 			}
 			r.Code = append(r.Code, ReviewCode{ID: s.ID, Source: s.Code.Source, Permissions: p})
 		} else if s.Model != nil {
@@ -563,6 +570,9 @@ func BuildReview(d Definition, cat Catalog) Review {
 				for _, e := range PermissionEffects(spec.Tool.Permissions, cat) {
 					r.Effects = append(r.Effects, s.ID+" "+e+" (through "+s.Op+")")
 				}
+				for _, c := range spec.Tool.Permissions.Connections {
+					conns[c] = true
+				}
 			}
 		}
 		r.Steps = append(r.Steps, rs)
@@ -571,6 +581,10 @@ func BuildReview(d Definition, cat Catalog) Review {
 		r.Dependencies = append(r.Dependencies, k)
 	}
 	sort.Strings(r.Dependencies)
+	for k := range conns {
+		r.Connections = append(r.Connections, k)
+	}
+	sort.Strings(r.Connections)
 	return r
 }
 
@@ -591,6 +605,9 @@ func PermissionEffects(p coderun.Permissions, cat Catalog) []string {
 		name, ver := SplitOp(o)
 		spec, _ := cat.Lookup(name, ver)
 		out = append(out, fmt.Sprintf("(%s): call %s with any input", spec.Effect, o))
+	}
+	for _, c := range p.Connections {
+		out = append(out, fmt.Sprintf("(credential): signed in as your %s connection on its host; the code never sees the credential", c))
 	}
 	return out
 }

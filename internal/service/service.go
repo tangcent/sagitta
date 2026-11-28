@@ -83,6 +83,11 @@ func Handler(c *core.Core) http.Handler {
 	mux.HandleFunc("GET /v1/sources", h.listSources)
 	mux.HandleFunc("PUT /v1/sources/{name}", h.addSource)
 	mux.HandleFunc("DELETE /v1/sources/{name}", h.removeSource)
+	mux.HandleFunc("GET /v1/connections", h.listConnections)
+	mux.HandleFunc("PUT /v1/connections/{name}", h.setConnection)
+	mux.HandleFunc("POST /v1/connections/{name}/check", h.checkConnection)
+	mux.HandleFunc("DELETE /v1/connections/{name}", h.removeConnection)
+	mux.HandleFunc("POST /v1/drafts/{id}/recheck", h.recheckDraft)
 	mux.HandleFunc("GET /v1/drafts", h.listDrafts)
 	mux.HandleFunc("POST /v1/drafts", h.createDraft)
 	mux.HandleFunc("GET /v1/drafts/{id}", h.getDraft)
@@ -114,7 +119,7 @@ func write(w http.ResponseWriter, v any, err error) {
 				status = http.StatusBadRequest
 			case core.CodeNotFound:
 				status = http.StatusNotFound
-			case core.CodeConflict, core.CodeNotActive, core.CodeStale:
+			case core.CodeConflict, core.CodeNotActive, core.CodeStale, core.CodeSignIn:
 				status = http.StatusConflict
 			}
 		}
@@ -333,6 +338,42 @@ func (h *handler) addSource(w http.ResponseWriter, r *http.Request) {
 func (h *handler) removeSource(w http.ResponseWriter, r *http.Request) {
 	ss, err := h.c.RemoveSource(r.PathValue("name"))
 	write(w, ss, err)
+}
+
+func (h *handler) listConnections(w http.ResponseWriter, r *http.Request) {
+	cs, err := h.c.Connections()
+	write(w, cs, err)
+}
+
+func (h *handler) setConnection(w http.ResponseWriter, r *http.Request) {
+	var cc core.ConnectionConfig
+	if err := decodeInto(r, &cc); err != nil {
+		write(w, nil, err)
+		return
+	}
+	cc.Name = r.PathValue("name")
+	v, err := h.c.SetConnection(r.Context(), cc)
+	write(w, v, err)
+}
+
+func (h *handler) checkConnection(w http.ResponseWriter, r *http.Request) {
+	v, err := h.c.CheckConnection(r.Context(), r.PathValue("name"))
+	write(w, v, err)
+}
+
+func (h *handler) removeConnection(w http.ResponseWriter, r *http.Request) {
+	err := h.c.RemoveConnection(r.PathValue("name"))
+	write(w, map[string]bool{"removed": err == nil}, err)
+}
+
+func (h *handler) recheckDraft(w http.ResponseWriter, r *http.Request) {
+	var req DraftAnswer
+	if err := decodeInto(r, &req); err != nil {
+		write(w, nil, err)
+		return
+	}
+	d, err := h.c.RecheckDraft(r.PathValue("id"), req.Revision)
+	write(w, d, err)
 }
 
 // DraftRequest starts a draft.

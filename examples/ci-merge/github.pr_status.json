@@ -58,6 +58,9 @@
   "permissions": {
     "hosts": [
       "__GITHUB_HOST__"
+    ],
+    "connections": [
+      "github"
     ]
   },
   "safe_to_repeat": true

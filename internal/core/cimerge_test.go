@@ -1,6 +1,7 @@
 package core_test
 
 import (
+	"context"
 	"encoding/json"
 	"path/filepath"
 	"runtime"
@@ -43,6 +44,7 @@ func TestCIMergeExample(t *testing.T) {
 	t.Cleanup(func() { c.Wait(); st.Close() })
 	e := &env{t: t, dir: dir, st: st, c: c}
 
+	signIn(t, c, gh)
 	wfRaw, statusRaw, mergeRaw := testutil.CIMerge(t, gh)
 	var def workflow.Definition
 	var status, merge tools.Def
@@ -147,6 +149,17 @@ func TestCIMergeExample(t *testing.T) {
 	}
 }
 
+// signIn makes the fake require a token and connects GitHub with it.
+func signIn(t *testing.T, c *core.Core, gh *testutil.FakeGitHub) {
+	t.Helper()
+	t.Setenv("SAGITTA_TEST_GITHUB_TOKEN", "ghp_test_secret")
+	gh.RequireToken("ghp_test_secret")
+	v, err := c.SetConnection(context.Background(), core.ConnectionConfig{Name: "github", KeyRef: "env:SAGITTA_TEST_GITHUB_TOKEN", Host: gh.Host()})
+	if err != nil || v.Status != core.ConnSignedIn {
+		t.Fatalf("sign in: %+v %v", v, err)
+	}
+}
+
 func mustJSON(v any) string {
 	b, _ := json.Marshal(v)
 	return string(b)
@@ -167,6 +180,7 @@ func TestCIMergeStateOnlyOnSuccess(t *testing.T) {
 	c := core.New(core.Config{Store: st, Ops: ops.Builtin(), Now: (&clock{t: t0}).Now, Code: coderun.Config{HTTPClient: gh.Client()}})
 	t.Cleanup(func() { c.Wait(); st.Close() })
 	e := &env{t: t, dir: dir, st: st, c: c}
+	signIn(t, c, gh)
 	wfRaw, statusRaw, mergeRaw := testutil.CIMerge(t, gh)
 	for _, raw := range [][]byte{statusRaw, mergeRaw} {
 		var td tools.Def
