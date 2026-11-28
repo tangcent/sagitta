@@ -1,24 +1,39 @@
 # Sagitta implementation plan
 
-Sagitta is in stage 1. The first milestone is a macOS CLI that turns a natural-language request into a reviewable workflow, saves an approved version, and runs it on schedule after the CLI exits. The runner measures model calls and token usage so we can verify the benefit of planning up front.
+Sagitta is in stage 2. The first milestone is a macOS CLI that turns a natural-language request into a reviewable workflow, saves an approved version, and runs it on schedule after the CLI exits. The runner measures model calls and token usage so we can verify the benefit of planning up front.
 
 ## Current status
 
-The first implementation slice and the rest of stage 1 are in place:
+Stages 1 and 2 are in place. Model steps have been checked against the live DeepSeek API: the first workflow's ambiguous comment was summarized in one call (184 input, 35 output tokens), and the next run made none. The Claude provider has been checked only against a local stand-in.
+
+**Stage 1 — runtime and task management**
 
 - Workflow JSON format with typed operation inputs and outputs, references to earlier results, conditions, pinned operation versions and explicit model steps whose output is checked against a JSON Schema subset ([internal/workflow](../internal/workflow)).
-- SQLite storage with migrations, a foreground service on a Unix socket in a private directory, and CLI commands to review, create, list, show, edit, pause, resume, delete, run now, cancel and inspect history.
+- SQLite storage with migrations, a service on a Unix socket in a private directory, and CLI commands to review, create, list, show, edit, pause, resume, delete, run now, cancel and inspect history.
 - Cron triggers with a time zone, one catch-up run or a recorded skip for missed triggers, recorded overlap skips, and runs left unfinished by a stopped service marked interrupted without replay.
-- `sagitta service install` writes and loads a per-user launch agent. Checked on macOS: after the CLI exited, the agent ran the first workflow on its cron schedule (one model call, then zero on the next run), and when its process was killed, launchd restarted it and the schedule continued.
-- Model steps run through a provider interface. The only provider is a fake one, used by the tests and by `serve --model fake`. Tests verify the first workflow's zero-call, fixed-step and one-call paths, the schema retry and that failed runs leave task state unchanged.
+- `sagitta service install` runs the service as a per-user launch agent. Checked on macOS: after the CLI exited, the agent ran the first workflow on schedule, and launchd restarted it after its process was killed.
+
+**Stage 2 — natural-language planning**
+
+- `sagitta draft create "<request>"` stores a draft. By default the calling agent session plans it: the draft comes back as `needs_input` with a `plan` action, `draft brief` gives the session the request, conversation, catalog, sources and workflow format, and `draft submit` hands back the workflow. Sagitta validates it like any planner output. With a planner provider configured, the service plans instead, and a question comes back as `needs_input` with a `choose` action. Either way a finished plan is `ready_for_review` with the trigger, steps, effects and pinned operations. Every draft response carries `draft_id`, `revision`, `state`, `next_action` and `summary`. `draft answer`, `draft test` and `draft register` continue the same draft. A call with an old revision is rejected and returns the current draft. Drafts expire after 14 days without changes.
+- `--task <task>` starts a draft from a registered task's current version. Registering it goes through the same edit path, so a schedule-only change keeps the approval.
+- The planner may use only catalog operations and registered sources (`sagitta source add`). Its output is a validated workflow. The service planner gets its invalid output back with the errors, up to three attempts. An agent session gets the problems from `draft submit` and the draft is left unchanged. The draft records service planner calls and tokens.
+- Model providers are configured with `sagitta provider set`, as DeepSeek (`--type deepseek`) or Claude (`--type anthropic`). The first provider runs model steps. A provider plans only when set with `--planner`. Credentials are stored as references (`env:NAME`, `keychain:SERVICE`, or the SDK's own lookup), never as values.
+- Tests verify the first workflow from a request: question, answer, review, test run, registration, then scheduled runs with one and then zero model calls. They also verify the agent path (brief, a rejected submit, review, registration) and that the planner is not called by any scheduled run. A scheduled run executes the stored definition, and the runner has no reference to the planner.
 
 Decisions made while implementing:
 
-- Registering a hand-written workflow with `task create` approves it. A `task review` command shows the same review without storing anything.
+- Registering a hand-written workflow with `task create`, or a draft with `draft register`, approves that version. The approval is recorded against the CLI or the draft.
 - The approval covers the steps with their pinned operation versions. A change to the name, description or trigger keeps the approved version.
 - Pausing and then resuming does not catch up on the triggers that fell due while paused.
 - Deleting a task lets an active run finish on its version. The name becomes free for a new task.
-- Go 1.26, because the pure-Go SQLite driver (`modernc.org/sqlite`) needs it. The driver avoids cgo.
+- Planning defaults to the agent session the user is already in, so no planner API key is needed. The brief and the service planner's prompt share one guide to the workflow format and rules.
+- DeepSeek model steps use JSON mode (`deepseek-flash`, thinking off by default). JSON mode guarantees valid JSON but not the schema, so the schema and an example go into the prompt. Sagitta validates the reply and retries once with the errors, as for any provider. A blank reply, which JSON mode can return, is retried once.
+- The Claude provider uses the official Go SDK, defaulting to `claude-opus-5-5` with server-side refusal fallbacks enabled. Replies use structured outputs, and Sagitta validates them again against the full step schema, because the API does not accept constraints such as `maxLength`.
+- The planner returns the workflow as a JSON string inside its structured reply, because step inputs and model output schemas are free-form objects that structured outputs cannot describe.
+- Sources are registered by name with an absolute fixture path, and the planner writes that path into the workflow. Removing a source later does not change saved workflows.
+- `draft test` runs the workflow once from empty task state and stores nothing. Its model steps do call the runtime provider.
+- Go 1.26, because the pure-Go SQLite driver (`modernc.org/sqlite`) needs it.
 
 ## First workflow
 

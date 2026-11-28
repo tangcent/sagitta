@@ -1,0 +1,467 @@
+package core
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/tangcent/sagitta/internal/planner"
+	"github.com/tangcent/sagitta/internal/runner"
+	"github.com/tangcent/sagitta/internal/store"
+	"github.com/tangcent/sagitta/internal/workflow"
+)
+
+// DraftTTL is how long an untouched draft lives.
+const DraftTTL = 14 * 24 * time.Hour
+
+// planTimeout bounds one planning step, including retries.
+const planTimeout = 5 * time.Minute
+
+// NextAction tells a caller what to do with a draft next.
+type NextAction struct {
+	// Type is install, choose, sign_in, review or none.
+	Type    string   `json:"type"`
+	Message string   `json:"message"`
+	Options []string `json:"options,omitempty"`
+	URL     string   `json:"url,omitempty"`
+	// Call is the CLI command that submits the answer.
+	Call string `json:"call,omitempty"`
+}
+
+// DraftView is the response for every draft operation. Its first five
+// fields are the shape documented in docs/task-creation.md.
+type DraftView struct {
+	DraftID      string               `json:"draft_id"`
+	Revision     int                  `json:"revision"`
+	State        string               `json:"state"`
+	NextAction   NextAction           `json:"next_action"`
+	Summary      string               `json:"summary"`
+	TaskID       string               `json:"task_id,omitempty"`
+	Request      string               `json:"request"`
+	PlannedBy    string               `json:"planned_by"`
+	Review       *workflow.Review     `json:"review,omitempty"`
+	Definition   *workflow.Definition `json:"definition,omitempty"`
+	Conversation []store.Turn         `json:"conversation"`
+	Planner      store.PlannerUsage   `json:"planner"`
+	Error        string               `json:"error,omitempty"`
+	CreatedAt    time.Time            `json:"created_at"`
+	UpdatedAt    time.Time            `json:"updated_at"`
+	ExpiresAt    *time.Time           `json:"expires_at,omitempty"`
+}
+
+func viewDraft(d store.Draft) DraftView {
+	v := DraftView{DraftID: d.ID, Revision: d.Revision, State: d.State, Summary: d.Body.Summary, TaskID: d.TaskID,
+		Request: d.Body.Request, PlannedBy: d.Body.PlannedBy, Conversation: d.Body.Conversation, Planner: d.Body.Planner, Error: d.Body.Error,
+		CreatedAt: d.CreatedAt, UpdatedAt: d.UpdatedAt}
+	if v.Conversation == nil {
+		v.Conversation = []store.Turn{}
+	}
+	_ = json.Unmarshal(d.Body.NextAction, &v.NextAction)
+	if v.NextAction.Type == "" {
+		v.NextAction.Type = "none"
+	}
+	if len(d.Body.Review) > 0 {
+		var r workflow.Review
+		if json.Unmarshal(d.Body.Review, &r) == nil {
+			v.Review = &r
+		}
+	}
+	if len(d.Body.Definition) > 0 {
+		var def workflow.Definition
+		if json.Unmarshal(d.Body.Definition, &def) == nil {
+			v.Definition = &def
+		}
+	}
+	if d.State != store.DraftRegistered && d.State != store.DraftExpired {
+		e := d.UpdatedAt.Add(DraftTTL)
+		v.ExpiresAt = &e
+	}
+	return v
+}
+
+func (c *Core) staleErr(id string) error {
+	cur, err := c.GetDraft(id)
+	if err != nil {
+		return err
+	}
+	return &Error{Code: CodeStale, Message: fmt.Sprintf("draft %s changed since that revision; it is now at revision %d (%s)", id, cur.Revision, cur.State), Current: cur}
+}
+
+// Planner modes for CreateDraft.
+const (
+	PlanByService = "service"
+	PlanByAgent   = "agent"
+)
+
+// CreateDraft starts a draft from a request. With taskRef, the draft edits
+// that task, starting from its current version. mode chooses who plans:
+// "service" calls the configured planner provider; "agent" leaves planning
+// to the calling agent session, which reads the brief and submits the
+// workflow. An empty mode uses the service planner when one is configured
+// and the agent otherwise.
+func (c *Core) CreateDraft(ctx context.Context, request, taskRef, mode string) (DraftView, error) {
+	if strings.TrimSpace(request) == "" {
+		return DraftView{}, errf(CodeInvalid, "request is required")
+	}
+	if mode == "" {
+		mode = PlanByAgent
+		if ok, err := c.plannerConfigured(); err != nil {
+			return DraftView{}, err
+		} else if ok {
+			mode = PlanByService
+		}
+	}
+	if mode != PlanByService && mode != PlanByAgent {
+		return DraftView{}, errf(CodeInvalid, "planner must be %q or %q", PlanByService, PlanByAgent)
+	}
+	now := c.now()
+	d := store.Draft{ID: store.NewID("d_"), Revision: 1, State: store.DraftPlanning, CreatedAt: now, UpdatedAt: now,
+		Body: store.DraftBody{Request: request, PlannedBy: mode, Conversation: []store.Turn{{Role: "user", Text: request, At: now}}, Planner: store.PlannerUsage{UsageComplete: true}}}
+	if taskRef != "" {
+		t, err := c.liveTask(taskRef)
+		if err != nil {
+			return DraftView{}, err
+		}
+		d.TaskID, d.Body.BaseVersion = t.ID, t.CurrentVersion
+	}
+	if mode == PlanByAgent {
+		awaitAgent(&d, d.Revision)
+	}
+	if err := c.cfg.Store.InsertDraft(d); err != nil {
+		return DraftView{}, err
+	}
+	if mode == PlanByAgent {
+		return viewDraft(d), nil
+	}
+	return c.planDraft(ctx, d)
+}
+
+// awaitAgent marks an agent-planned draft as waiting for the workflow. rev
+// is the revision the draft will have once stored.
+func awaitAgent(d *store.Draft, rev int) {
+	d.State = store.DraftNeedsInput
+	d.Body.NextAction, _ = json.Marshal(NextAction{Type: "plan",
+		Message: fmt.Sprintf("Plan this task in your agent session: read the brief with `sagitta draft brief %s`, write the workflow, then submit it.", d.ID),
+		Call:    fmt.Sprintf("sagitta draft submit %s --revision %d -f <workflow.json> --summary <summary>", d.ID, rev)})
+}
+
+// AgentBrief is what an agent session needs to plan a draft itself.
+type AgentBrief struct {
+	DraftID  string        `json:"draft_id"`
+	Revision int           `json:"revision"`
+	Guide    string        `json:"guide"`
+	Input    planner.Input `json:"input"`
+	Submit   string        `json:"submit"`
+}
+
+// Brief returns the planning brief for a draft.
+func (c *Core) Brief(id string) (AgentBrief, error) {
+	d, err := c.loadDraft(id)
+	if err != nil {
+		return AgentBrief{}, err
+	}
+	in, err := c.plannerInput(d)
+	if err != nil {
+		return AgentBrief{}, err
+	}
+	return AgentBrief{DraftID: d.ID, Revision: d.Revision, Guide: planner.AgentIntro + planner.Guide, Input: in,
+		Submit: fmt.Sprintf("sagitta draft submit %s --revision %d -f <workflow.json> --summary <summary>", d.ID, d.Revision)}, nil
+}
+
+// SubmitDraft accepts a workflow planned outside the service (by an agent
+// session) for the draft. It is validated like planner output; on success
+// the draft is ready for review.
+func (c *Core) SubmitDraft(id string, revision int, def workflow.Definition, summary string) (DraftView, error) {
+	d, err := c.loadDraft(id)
+	if err != nil {
+		return DraftView{}, err
+	}
+	if d.Revision != revision {
+		return DraftView{}, c.staleErr(id)
+	}
+	switch d.State {
+	case store.DraftNeedsInput, store.DraftReadyForReview:
+	default:
+		return DraftView{}, errf(CodeInvalid, "draft %s is %s; a workflow can be submitted only while it needs input or is ready for review", id, d.State)
+	}
+	if strings.TrimSpace(summary) == "" {
+		return DraftView{}, errf(CodeInvalid, "a summary is required: two or three plain sentences for the person approving the task")
+	}
+	norm, review, err := c.Review(def)
+	if err != nil {
+		return DraftView{}, err
+	}
+	now := c.now()
+	next := revision + 1
+	d.State, d.UpdatedAt, d.Body.Summary, d.Body.Error, d.Body.PlannedBy = store.DraftReadyForReview, now, summary, "", PlanByAgent
+	d.Body.Definition, _ = json.Marshal(norm)
+	d.Body.Review, _ = json.Marshal(review)
+	d.Body.Conversation = append(d.Body.Conversation, store.Turn{Role: "agent", Text: summary, At: now})
+	d.Body.NextAction, _ = json.Marshal(NextAction{Type: "review",
+		Message: "Review the trigger, steps and effects. Register to approve this version, test it first, or submit a revised workflow.",
+		Call:    fmt.Sprintf("sagitta draft register %s --revision %d", d.ID, next)})
+	if err := c.cfg.Store.UpdateDraft(&d, revision); err != nil {
+		if errors.Is(err, store.ErrStale) {
+			return DraftView{}, c.staleErr(id)
+		}
+		return DraftView{}, err
+	}
+	c.cfg.Logf("draft %s: workflow submitted by agent session", d.ID)
+	return viewDraft(d), nil
+}
+
+// AnswerDraft adds the user's answer (or a requested change) to the draft
+// and plans again. revision must be the one the caller last saw.
+func (c *Core) AnswerDraft(ctx context.Context, id string, revision int, text string) (DraftView, error) {
+	if strings.TrimSpace(text) == "" {
+		return DraftView{}, errf(CodeInvalid, "answer text is required")
+	}
+	d, err := c.loadDraft(id)
+	if err != nil {
+		return DraftView{}, err
+	}
+	if d.Revision != revision {
+		return DraftView{}, c.staleErr(id)
+	}
+	switch d.State {
+	case store.DraftExpired:
+		return DraftView{}, errf(CodeInvalid, "draft %s expired; start a new one", id)
+	case store.DraftRegistered:
+		return DraftView{}, errf(CodeInvalid, "draft %s is already registered; start a new draft with --task %s to change the task", id, d.TaskID)
+	case store.DraftPlanning:
+		return DraftView{}, c.staleErr(id)
+	}
+	now := c.now()
+	d.State, d.UpdatedAt, d.Body.Error = store.DraftPlanning, now, ""
+	d.Body.Conversation = append(d.Body.Conversation, store.Turn{Role: "user", Text: text, At: now})
+	agent := d.Body.PlannedBy == PlanByAgent
+	if agent {
+		// The answer is recorded for the agent, which sees it in the brief.
+		awaitAgent(&d, revision+1)
+	}
+	if err := c.cfg.Store.UpdateDraft(&d, revision); err != nil {
+		if errors.Is(err, store.ErrStale) {
+			return DraftView{}, c.staleErr(id)
+		}
+		return DraftView{}, err
+	}
+	if agent {
+		return viewDraft(d), nil
+	}
+	return c.planDraft(ctx, d)
+}
+
+// planDraft runs the planner for a draft already stored in state planning
+// and stores the outcome. Planning finishes even if the caller goes away.
+func (c *Core) planDraft(ctx context.Context, d store.Draft) (DraftView, error) {
+	pctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), planTimeout)
+	defer cancel()
+	expected := d.Revision
+	next := expected + 1
+	setAction := func(a NextAction) { d.Body.NextAction, _ = json.Marshal(a) }
+
+	res, err := c.runPlanner(pctx, d)
+	d.Body.Planner.Calls += res.Usage.Calls
+	d.Body.Planner.InputTokens += res.Usage.InputTokens
+	d.Body.Planner.OutputTokens += res.Usage.OutputTokens
+	if res.Usage.Calls > 0 && !res.Usage.UsageComplete {
+		d.Body.Planner.UsageComplete = false
+	}
+	now := c.now()
+	d.UpdatedAt = now
+	answer := fmt.Sprintf("sagitta draft answer %s --revision %d --text <answer>", d.ID, next)
+	switch {
+	case err != nil:
+		d.State, d.Body.Error = store.DraftNeedsInput, err.Error()
+		setAction(NextAction{Type: "choose", Message: "Planning failed: " + err.Error() + ". Answer to try again, or rephrase the request.", Options: []string{"retry"}, Call: answer})
+	case res.Status == "needs_input":
+		d.State = store.DraftNeedsInput
+		if res.Summary != "" {
+			d.Body.Summary = res.Summary
+		}
+		d.Body.Conversation = append(d.Body.Conversation, store.Turn{Role: "planner", Text: res.Question, At: now})
+		setAction(NextAction{Type: "choose", Message: res.Question, Options: res.Options, Call: answer})
+	default:
+		def := res.Definition
+		review := workflow.BuildReview(def, c.cfg.Ops)
+		d.State, d.Body.Summary = store.DraftReadyForReview, res.Summary
+		d.Body.Definition, _ = json.Marshal(def)
+		d.Body.Review, _ = json.Marshal(review)
+		d.Body.Conversation = append(d.Body.Conversation, store.Turn{Role: "planner", Text: res.Summary, At: now})
+		setAction(NextAction{Type: "review",
+			Message: "Review the trigger, steps and effects. Register to approve this version, test it first, or answer with a change.",
+			Call:    fmt.Sprintf("sagitta draft register %s --revision %d", d.ID, next)})
+	}
+	usage := "unknown"
+	if res.Usage.UsageComplete {
+		usage = fmt.Sprintf("%d in / %d out", res.Usage.InputTokens, res.Usage.OutputTokens)
+	}
+	c.cfg.Logf("draft %s: planned (%s); planner calls %d; tokens %s", d.ID, d.State, res.Usage.Calls, usage)
+	if uerr := c.cfg.Store.UpdateDraft(&d, expected); uerr != nil {
+		if errors.Is(uerr, store.ErrStale) {
+			return DraftView{}, c.staleErr(d.ID)
+		}
+		return DraftView{}, uerr
+	}
+	return viewDraft(d), nil
+}
+
+func (c *Core) runPlanner(ctx context.Context, d store.Draft) (planner.Result, error) {
+	prov, err := c.plannerProvider()
+	if err != nil {
+		return planner.Result{Usage: planner.Usage{UsageComplete: true}}, err
+	}
+	in, err := c.plannerInput(d)
+	if err != nil {
+		return planner.Result{}, err
+	}
+	p := &planner.Planner{Provider: prov, Catalog: c.cfg.Ops}
+	return p.Plan(ctx, in)
+}
+
+func (c *Core) plannerInput(d store.Draft) (planner.Input, error) {
+	sources, err := c.Sources()
+	if err != nil {
+		return planner.Input{}, err
+	}
+	in := planner.Input{Request: d.Body.Request, Catalog: c.cfg.Ops.List(), Sources: sources, TimeZone: c.cfg.TimeZone, Now: c.now()}
+	if in.TimeZone == "" {
+		in.TimeZone = "UTC"
+	}
+	for _, t := range d.Body.Conversation[1:] {
+		in.Conversation = append(in.Conversation, planner.Turn{Role: t.Role, Text: t.Text})
+	}
+	if d.TaskID != "" {
+		v, err := c.cfg.Store.GetVersion(d.TaskID, d.Body.BaseVersion)
+		if err != nil {
+			return planner.Input{}, err
+		}
+		in.CurrentWorkflow = &v.Definition
+	}
+	if len(d.Body.Definition) > 0 && d.TaskID == "" {
+		// A revision of a draft that was ready: show the planner its last
+		// proposal so it changes only what the answer asks for.
+		var prev workflow.Definition
+		if json.Unmarshal(d.Body.Definition, &prev) == nil {
+			in.CurrentWorkflow = &prev
+		}
+	}
+	return in, nil
+}
+
+func (c *Core) loadDraft(id string) (store.Draft, error) {
+	d, err := c.cfg.Store.GetDraft(id)
+	if err != nil {
+		return d, wrapStore(err, fmt.Sprintf("draft %q", id))
+	}
+	if d.State != store.DraftRegistered && d.State != store.DraftExpired && c.now().Sub(d.UpdatedAt) > DraftTTL {
+		if _, err := c.cfg.Store.ExpireDrafts(c.now().Add(-DraftTTL), c.now()); err != nil {
+			return d, err
+		}
+		return c.loadDraft(id)
+	}
+	return d, nil
+}
+
+// GetDraft returns a draft.
+func (c *Core) GetDraft(id string) (DraftView, error) {
+	d, err := c.loadDraft(id)
+	if err != nil {
+		return DraftView{}, err
+	}
+	return viewDraft(d), nil
+}
+
+// ListDrafts lists recent drafts.
+func (c *Core) ListDrafts(limit int) ([]DraftView, error) {
+	now := c.now()
+	if _, err := c.cfg.Store.ExpireDrafts(now.Add(-DraftTTL), now); err != nil {
+		return nil, err
+	}
+	ds, err := c.cfg.Store.ListDrafts(limit)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]DraftView, len(ds))
+	for i, d := range ds {
+		out[i] = viewDraft(d)
+	}
+	return out, nil
+}
+
+// RegisterDraft registers the reviewed workflow, which approves that
+// version. For an edit draft it goes through Edit, so a schedule-only
+// change keeps the task's existing approval.
+func (c *Core) RegisterDraft(id string, revision int) (DraftView, *RegisterResult, error) {
+	d, err := c.loadDraft(id)
+	if err != nil {
+		return DraftView{}, nil, err
+	}
+	if d.Revision != revision {
+		return DraftView{}, nil, c.staleErr(id)
+	}
+	if d.State != store.DraftReadyForReview {
+		return DraftView{}, nil, errf(CodeInvalid, "draft %s is %s, not ready_for_review", id, d.State)
+	}
+	var def workflow.Definition
+	if err := json.Unmarshal(d.Body.Definition, &def); err != nil {
+		return DraftView{}, nil, err
+	}
+	// Claim the draft first so two clients cannot both register it.
+	claimed := d
+	claimed.State, claimed.UpdatedAt = store.DraftRegistered, c.now()
+	claimed.Body.NextAction, _ = json.Marshal(NextAction{Type: "none", Message: "Registered."})
+	if err := c.cfg.Store.UpdateDraft(&claimed, revision); err != nil {
+		if errors.Is(err, store.ErrStale) {
+			return DraftView{}, nil, c.staleErr(id)
+		}
+		return DraftView{}, nil, err
+	}
+	var res RegisterResult
+	if d.TaskID != "" {
+		res, err = c.Edit(d.TaskID, def, "draft:"+id)
+	} else {
+		res, err = c.Create(def, "draft:"+id)
+	}
+	if err != nil {
+		// Give the draft back so the user can fix the problem and retry.
+		back := claimed
+		back.State, back.UpdatedAt, back.Body.Error = store.DraftReadyForReview, c.now(), err.Error()
+		back.Body.NextAction, _ = json.Marshal(NextAction{Type: "review", Message: "Registration failed: " + err.Error() + ". Answer with a change, then register again.",
+			Call: fmt.Sprintf("sagitta draft answer %s --revision %d --text <change>", id, claimed.Revision+1)})
+		if uerr := c.cfg.Store.UpdateDraft(&back, claimed.Revision); uerr != nil {
+			c.cfg.Logf("draft %s: restore after failed registration: %v", id, uerr)
+		}
+		return viewDraft(back), nil, err
+	}
+	claimed.TaskID = res.Task.ID
+	claimed.Body.NextAction, _ = json.Marshal(NextAction{Type: "none", Message: fmt.Sprintf("Registered as task %s, version %d.", res.Task.ID, res.Task.CurrentVersion)})
+	if err := c.cfg.Store.UpdateDraft(&claimed, claimed.Revision); err != nil {
+		c.cfg.Logf("draft %s: record task id: %v", id, err)
+	}
+	return viewDraft(claimed), &res, nil
+}
+
+// TestDraft runs the draft's workflow once without registering it. It
+// starts from empty task state and stores nothing; model steps do call the
+// runtime provider.
+func (c *Core) TestDraft(ctx context.Context, id string) (runner.Result, error) {
+	d, err := c.loadDraft(id)
+	if err != nil {
+		return runner.Result{}, err
+	}
+	if len(d.Body.Definition) == 0 {
+		return runner.Result{}, errf(CodeInvalid, "draft %s has no workflow yet (state %s)", id, d.State)
+	}
+	var def workflow.Definition
+	if err := json.Unmarshal(d.Body.Definition, &def); err != nil {
+		return runner.Result{}, err
+	}
+	r := &runner.Runner{Ops: c.cfg.Ops, Provider: c.runtimeRouter(), RetryDelay: 500 * time.Millisecond, Now: c.now}
+	res := r.Run(ctx, def, map[string]any{})
+	res.State = nil
+	return res, nil
+}

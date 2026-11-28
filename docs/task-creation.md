@@ -22,7 +22,7 @@ Every CLI and MCP response about a draft has the same shape, so an agent can act
 | `draft_id` | The draft's identifier, used by every later call. |
 | `revision` | Increases with each change to the draft. |
 | `state` | One of `planning`, `needs_input`, `ready_for_review`, `registered`, `expired`. |
-| `next_action` | What the caller should do next. Its `type` is one of `install`, `choose`, `sign_in`, `review`, or `none`. It also carries a message to show the user, the options or URL involved, and the call that submits the answer. |
+| `next_action` | What the caller should do next. Its `type` is one of `plan`, `install`, `choose`, `sign_in`, `review`, or `none`. `plan` asks the calling agent session to plan the draft itself: read the brief, write the workflow and submit it. It also carries a message to show the user, the options or URL involved, and the call that submits the answer. |
 | `summary` | A short description of the drafted workflow so far. |
 
 A caller submitting a decision includes the `revision` it last saw. If another entry point has changed the draft since then, the core rejects the call and returns the current draft, so two clients never overwrite each other's answers.

@@ -30,9 +30,14 @@ const (
 type Error struct {
 	Code    string `json:"code"`
 	Message string `json:"message"`
+	Current any    `json:"current,omitempty"`
 }
 
 func (e *Error) Error() string { return e.Message }
+
+// CodeStale means the caller's draft revision is out of date; Current
+// carries the draft as it is now.
+const CodeStale = "stale_revision"
 
 func errf(code, format string, a ...any) error {
 	return &Error{Code: code, Message: fmt.Sprintf(format, a...)}
@@ -52,9 +57,17 @@ func wrapStore(err error, what string) error {
 
 // Config configures a Core.
 type Config struct {
-	Store    *store.Store
-	Ops      *ops.Registry
+	Store *store.Store
+	Ops   *ops.Registry
+	// Provider, if set, is the default runtime provider and takes
+	// precedence over the configured one (serve --model fake, tests).
 	Provider model.Provider
+	// Planner, if set, replaces the configured planner provider (tests).
+	Planner model.Provider
+	// Providers are extra named providers available to model steps.
+	Providers map[string]model.Provider
+	// TimeZone is the local zone the planner defaults to.
+	TimeZone string
 	Now      func() time.Time
 	// Grace is how late a trigger may be handled and still count as on time
 	// rather than missed. Default one minute.
@@ -66,6 +79,8 @@ type Config struct {
 // Core coordinates tasks and runs.
 type Core struct {
 	cfg    Config
+	pmu    sync.Mutex
+	built  map[string]builtProvider
 	mu     sync.Mutex
 	active map[string]context.CancelFunc
 	wg     sync.WaitGroup
@@ -357,6 +372,11 @@ func (c *Core) WaitRun(ctx context.Context, id string) (store.Run, error) {
 // tests call it with a controlled clock.
 func (c *Core) Tick() {
 	now := c.now()
+	if n, err := c.cfg.Store.ExpireDrafts(now.Add(-DraftTTL), now); err != nil {
+		c.cfg.Logf("drafts: %v", err)
+	} else if n > 0 {
+		c.cfg.Logf("expired %d draft(s) untouched for %s", n, DraftTTL)
+	}
 	due, err := c.cfg.Store.DueTasks(now)
 	if err != nil {
 		c.cfg.Logf("scheduler: %v", err)
@@ -459,7 +479,7 @@ func (c *Core) execute(ctx context.Context, run store.Run) {
 	}
 	r := &runner.Runner{
 		Ops:        c.cfg.Ops,
-		Provider:   c.cfg.Provider,
+		Provider:   c.runtimeRouter(),
 		RetryDelay: 500 * time.Millisecond,
 		Now:        c.now,
 		Progress: func(rec runner.StepRecord) {

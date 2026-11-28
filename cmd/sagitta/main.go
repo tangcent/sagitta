@@ -33,9 +33,25 @@ import (
 const usage = `Sagitta: local workflows that run on a schedule.
 
 Usage:
-  sagitta serve [--tick 1s] [--model none|fake]   run the service in the foreground
+  sagitta serve [--tick 1s] [--model config|fake] run the service in the foreground
   sagitta service install|uninstall|status|plist [--label L]
                                                    manage the per-user launch agent (macOS)
+
+  sagitta draft create "<what the task should do>" [--task <task>] [--planner agent|service]
+                                                   start a task (or a change to one) from plain words
+  sagitta draft brief <draft>                     what your agent session needs to plan the draft
+  sagitta draft submit <draft> --revision N -f workflow.json --summary "..."
+                                                   submit the workflow your agent session planned
+  sagitta draft show|test <draft>
+  sagitta draft answer <draft> --revision N --text "..."   answer a question or ask for a change
+  sagitta draft register <draft> --revision N     approve and register the reviewed workflow
+  sagitta draft list
+
+  sagitta provider set <name> [--type anthropic|deepseek] [--model M] [--effort E]
+                       [--key-ref env:NAME|keychain:SERVICE] [--base-url URL] [--planner] [--runtime]
+  sagitta provider list|remove <name>
+  sagitta source add <name> --fixture file.json [--description "..."]
+  sagitta source list|remove <name>
 
   sagitta task review -f workflow.json            validate and show what a workflow does
   sagitta task create -f workflow.json            register (and approve) a workflow
@@ -134,6 +150,12 @@ func main() {
 		err = runCmd(g, rest)
 	case "ops":
 		err = opsCmd(g, rest)
+	case "draft", "drafts":
+		err = draftCmd(g, rest)
+	case "provider", "providers":
+		err = providerCmd(g, rest)
+	case "source", "sources":
+		err = sourceCmd(g, rest)
 	default:
 		err = fmt.Errorf("unknown command %q; run `sagitta help`", cmd)
 	}
@@ -161,7 +183,7 @@ func fatal(g globals, err error) {
 func serve(g globals, args []string) error {
 	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
 	tick := fs.Duration("tick", time.Second, "scheduler interval")
-	modelName := fs.String("model", "none", "runtime model provider: none or fake")
+	modelName := fs.String("model", "config", "default runtime model provider: config (from `sagitta provider`) or fake")
 	grace := fs.Duration("grace", time.Minute, "how late a trigger can be handled and still count as on time")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -176,11 +198,11 @@ func serve(g globals, args []string) error {
 
 	var provider model.Provider
 	switch *modelName {
-	case "none":
+	case "config":
 	case "fake":
 		provider = &model.Fake{Usage: model.Usage{InputTokens: 100, OutputTokens: 20, Known: true}}
 	default:
-		return fmt.Errorf("unknown model provider %q (supported: none, fake)", *modelName)
+		return fmt.Errorf("unknown model provider %q (supported: config, fake)", *modelName)
 	}
 
 	st, err := store.Open(filepath.Join(g.home, "sagitta.db"))
@@ -188,7 +210,7 @@ func serve(g globals, args []string) error {
 		return err
 	}
 	defer st.Close()
-	c := core.New(core.Config{Store: st, Ops: ops.Builtin(), Provider: provider, Grace: *grace, Logf: logger.Printf})
+	c := core.New(core.Config{Store: st, Ops: ops.Builtin(), Provider: provider, Grace: *grace, Logf: logger.Printf, TimeZone: localZone()})
 	if _, err := c.Recover(); err != nil {
 		return err
 	}
@@ -225,7 +247,7 @@ func serviceCmd(g globals, args []string) error {
 	}
 	fs := flag.NewFlagSet("service", flag.ContinueOnError)
 	label := fs.String("label", launchd.DefaultLabel, "launch agent label")
-	modelName := fs.String("model", "none", "runtime model provider for the service")
+	modelName := fs.String("model", "config", "default runtime model provider for the service")
 	if err := fs.Parse(args[1:]); err != nil {
 		return err
 	}
@@ -237,7 +259,7 @@ func serviceCmd(g globals, args []string) error {
 		return err
 	}
 	a := launchd.Agent{Label: *label, Executable: exe, Home: g.home}
-	if *modelName != "none" {
+	if *modelName != "config" {
 		a.ExtraArgs = []string{"--model", *modelName}
 	}
 	switch args[0] {

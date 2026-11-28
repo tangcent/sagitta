@@ -221,7 +221,7 @@ func (r *Runner) runModel(ctx context.Context, step workflow.Step, in map[string
 		return nil, err
 	}
 	input, _ := json.Marshal(in)
-	req := model.Request{Instructions: step.Model.Instructions, Input: input, OutputSchema: step.Model.OutputSchema}
+	req := model.Request{Instructions: step.Model.Instructions, Input: input, OutputSchema: step.Model.OutputSchema, Provider: step.Model.Provider}
 	var inTok, outTok int64
 	known := true
 	defer func() {
