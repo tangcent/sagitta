@@ -154,6 +154,20 @@ type OpSpec struct {
 	Tool *ToolInfo `json:"tool,omitempty"`
 	// MCP is set for a tool on a registered MCP server.
 	MCP *MCPInfo `json:"mcp,omitempty"`
+	// CLI is set for an operation of a curated command-line program.
+	CLI *CLIInfo `json:"cli,omitempty"`
+}
+
+// CLIInfo describes an operation that runs a curated command-line program.
+type CLIInfo struct {
+	// Integration names the program's entry, which must be installed and
+	// signed in before a workflow that uses it is registered.
+	Integration string `json:"integration"`
+	Title       string `json:"title"`
+	Program     string `json:"program"`
+	// Command is the argument template, shown at review: the program runs
+	// as the user, outside the code sandbox, with its own sign-in.
+	Command string `json:"command"`
 }
 
 // MCPInfo describes an MCP server tool in the catalog.
@@ -526,6 +540,10 @@ type Review struct {
 	// Connections are the integrations whose credentials the workflow's
 	// code and tools use. Each must be signed in before registration.
 	Connections []string `json:"connections,omitempty"`
+	// CLIs are the curated command-line programs the workflow runs, by
+	// integration name. Each must be installed and signed in before
+	// registration.
+	CLIs        []string `json:"clis,omitempty"`
 	ContentHash string   `json:"content_hash"`
 }
 
@@ -550,6 +568,13 @@ func BuildReview(d Definition, cat Catalog) Review {
 	r := Review{Name: d.Name, Trigger: DescribeTrigger(d.Trigger), ContentHash: ContentHash(d)}
 	deps := map[string]bool{}
 	conns := map[string]bool{}
+	clis := map[string]bool{}
+	useCLI := func(ref string) {
+		name, ver := SplitOp(ref)
+		if spec, ok := cat.Lookup(name, ver); ok && spec.CLI != nil {
+			clis[spec.CLI.Integration] = true
+		}
+	}
 	for _, s := range d.Steps {
 		rs := ReviewStep{ID: s.ID}
 		if s.When != nil {
@@ -564,6 +589,7 @@ func BuildReview(d Definition, cat Catalog) Review {
 			}
 			for _, o := range p.Ops {
 				deps[o] = true
+				useCLI(o)
 			}
 			for _, c := range p.Connections {
 				conns[c] = true
@@ -580,6 +606,7 @@ func BuildReview(d Definition, cat Catalog) Review {
 			spec, _ := cat.Lookup(name, ver)
 			rs.Kind, rs.Uses, rs.Effect = "op", s.Op, spec.Effect
 			deps[s.Op] = true
+			useCLI(s.Op)
 			if spec.Effect == EffectWrite || spec.Effect == EffectState || spec.Effect == EffectRead {
 				detail := s.Op
 				if p, ok := s.Input["path"]; ok {
@@ -598,8 +625,15 @@ func BuildReview(d Definition, cat Catalog) Review {
 				}
 				r.Effects = append(r.Effects, fmt.Sprintf("%s (%s): starts MCP server %s v%d (%s) as you, outside the code sandbox, and calls its tool %q; %s", s.ID, spec.Effect, spec.MCP.Server, spec.MCP.ServerVersion, spec.MCP.Command, spec.MCP.Tool, claim))
 			}
+			if spec.CLI != nil {
+				rs.Kind = "cli"
+				r.Effects = append(r.Effects, fmt.Sprintf("%s (%s): runs %s (%s) as you, outside the code sandbox, with its own sign-in: %s", s.ID, spec.Effect, spec.CLI.Program, spec.CLI.Title, spec.CLI.Command))
+			}
 			if spec.Tool != nil {
 				rs.Kind = "tool"
+				for _, o := range spec.Tool.Permissions.Ops {
+					useCLI(o)
+				}
 				for _, e := range PermissionEffects(spec.Tool.Permissions, cat) {
 					r.Effects = append(r.Effects, s.ID+" "+e+" (through "+s.Op+")")
 				}
@@ -618,6 +652,10 @@ func BuildReview(d Definition, cat Catalog) Review {
 		r.Connections = append(r.Connections, k)
 	}
 	sort.Strings(r.Connections)
+	for k := range clis {
+		r.CLIs = append(r.CLIs, k)
+	}
+	sort.Strings(r.CLIs)
 	return r
 }
 
@@ -637,7 +675,11 @@ func PermissionEffects(p coderun.Permissions, cat Catalog) []string {
 	for _, o := range p.Ops {
 		name, ver := SplitOp(o)
 		spec, _ := cat.Lookup(name, ver)
-		out = append(out, fmt.Sprintf("(%s): call %s with any input", spec.Effect, o))
+		line := fmt.Sprintf("(%s): call %s with any input", spec.Effect, o)
+		if spec.CLI != nil {
+			line += fmt.Sprintf(", which runs %s as you, outside the code sandbox, with its own sign-in", spec.CLI.Program)
+		}
+		out = append(out, line)
 	}
 	for _, c := range p.Connections {
 		out = append(out, fmt.Sprintf("(credential): signed in as your %s connection on its host; the code never sees the credential", c))

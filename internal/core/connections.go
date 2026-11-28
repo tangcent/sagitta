@@ -286,7 +286,7 @@ func signInAction(id string, rev int, needs []ConnectionNeed) NextAction {
 		parts = append(parts, fmt.Sprintf("%s (%s)", n.Title, n.Reason))
 	}
 	a := NextAction{Type: "sign_in",
-		Message: "Sign in before registering: " + strings.Join(parts, "; ") + ". Create the credential at the link, store it with the setup commands, then recheck the draft.",
+		Message: "Sign in before registering: " + strings.Join(parts, "; ") + ". Follow each one's setup commands (a connection's credential is created at its link), then recheck the draft.",
 		URL:     needs[0].SetupURL, Connections: needs,
 		Call: fmt.Sprintf("sagitta draft recheck %s --revision %d", id, rev)}
 	return a

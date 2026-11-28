@@ -9,13 +9,15 @@ import (
 	"strings"
 	"time"
 
+	"github.com/tangcent/sagitta/internal/cliint"
 	"github.com/tangcent/sagitta/internal/ops"
 	"github.com/tangcent/sagitta/internal/tools"
 	"github.com/tangcent/sagitta/internal/workflow"
 )
 
-// registry returns the operation catalog: built-in operations, the tools
-// of every registered MCP server version, and every published tool
+// registry returns the operation catalog: built-in operations, the
+// curated command-line operations, the tools of every registered MCP
+// server version, and every published tool
 // version. It is rebuilt after a tool is published.
 func (c *Core) registry() (*ops.Registry, error) {
 	c.tmu.Lock()
@@ -35,7 +37,7 @@ func (c *Core) registry() (*ops.Registry, error) {
 		}
 		vs = append(vs, tools.Version{Def: d, Version: r.Version, Hash: r.Hash, ApprovedBy: r.ApprovedBy})
 	}
-	base, err := c.withMCPServers(c.cfg.Ops)
+	base, err := c.withMCPServers(cliint.Extend(c.cfg.Ops, c.cfg.CLIDirs))
 	if err != nil {
 		return nil, err
 	}
