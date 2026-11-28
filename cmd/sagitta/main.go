@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/tangcent/sagitta/internal/client"
+	"github.com/tangcent/sagitta/internal/coderun"
 	"github.com/tangcent/sagitta/internal/core"
 	"github.com/tangcent/sagitta/internal/launchd"
 	"github.com/tangcent/sagitta/internal/model"
@@ -130,6 +131,15 @@ func splitGlobals(args []string) (globals, []string, error) {
 }
 
 func main() {
+	// A code step's worker: started by the service under the sandbox, it
+	// talks only over stdin and stdout.
+	if coderun.IsWorker() {
+		if err := coderun.Worker(os.Stdin, os.Stdout); err != nil {
+			fmt.Fprintln(os.Stderr, "sagitta code worker:", err)
+			os.Exit(1)
+		}
+		return
+	}
 	g, args, err := splitGlobals(os.Args[1:])
 	if err != nil {
 		fatal(g, err)

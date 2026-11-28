@@ -1,6 +1,6 @@
 # Sagitta implementation plan
 
-Sagitta is in stage 2. The first milestone is a macOS CLI that turns a natural-language request into a reviewable workflow, saves an approved version, and runs it on schedule after the CLI exits. The runner measures model calls and token usage so we can verify the benefit of planning up front.
+Sagitta is in stage 3. The first milestone is a macOS CLI that turns a natural-language request into a reviewable workflow, saves an approved version, and runs it on schedule after the CLI exits. The runner measures model calls and token usage so we can verify the benefit of planning up front.
 
 ## Current status
 
@@ -34,6 +34,20 @@ Decisions made while implementing:
 - Sources are registered by name with an absolute fixture path, and the planner writes that path into the workflow. Removing a source later does not change saved workflows.
 - `draft test` runs the workflow once from empty task state and stores nothing. Its model steps do call the runtime provider.
 - Go 1.26, because the pure-Go SQLite driver (`modernc.org/sqlite`) needs it.
+
+**Stage 3 — generated code and reusable tools (in progress)**
+
+- The isolated code runtime is in place ([internal/coderun](../internal/coderun)). Workflows cannot use it yet: code steps, review of their code and permissions, reusable tools and planner support come next.
+- A code step is JavaScript that defines `main(input)` and returns a JSON object. It runs in a separate worker process, which is the `sagitta` binary itself. The code's only way out is through host calls that the service checks against the step's declared permissions: `sagitta.fetch` reaches only the declared HTTPS hosts, redirects included; `sagitta.readFile` reads only within the declared paths, after resolving `..` and symlinks; `sagitta.op` calls only the declared registered operations. A refused call throws in the code, and every call, refused or not, is recorded with the step.
+- Tests show each kind of undeclared access is denied. They also show that code which escaped the interpreter still could not read the home folder or a declared path directly, write a file, connect to the network, look up DNS or start a program. With the sandbox turned off, the same test fails on every one of those.
+
+Decisions made while implementing:
+
+- Code steps are JavaScript in goja, a pure-Go interpreter embedded in the binary. It has no file, network, timer or module access of its own, so the host calls are the only way to reach anything, and nothing extra has to be installed. Agent sessions write JavaScript well.
+- The worker runs under `sandbox-exec` with a deny-by-default profile. The profile allows only reading the worker binary, the system libraries and the dyld cache, listing `/`, reading sysctl values, and signalling itself. `sandbox-exec` is deprecated but still ships with macOS. Where it is missing, and on other platforms, code steps are refused rather than run without isolation.
+- Permission checks happen in the service, not the worker, so the worker is never trusted. File reads in the service are safe from symlink swaps because the code cannot create files or links.
+- Listing an operation in a step's permissions allows it with any input. The operation's own effect (read, write, state) is what review shows.
+- Limits: 30 s per step by default, after which the worker is killed; 256 KiB of code; 1 MiB of output; 5 MiB per fetched response or read file; 1,000 host calls. Memory is limited only softly (`GOMEMLIMIT=256MiB`); macOS does not enforce a hard address-space limit.
 
 ## First workflow
 
