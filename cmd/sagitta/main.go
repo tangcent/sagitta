@@ -64,6 +64,8 @@ Usage:
   sagitta connection set <name> --key-ref env:NAME|keychain:SERVICE [--host H]
                                                    sign in to an integration (github) by credential reference
   sagitta connection list|check|remove <name>
+  sagitta cli list                                show the command-line programs workflows can run (gh) and their sign-in
+  sagitta cli check <name>                        check one from the service, where runs use it
 
   sagitta mcp-server review|add <name> [--env NAME=env:VAR|keychain:SERVICE ...] -- <command> [args...]
                                                    register an MCP server whose tools workflows can call
@@ -200,6 +202,8 @@ func main() {
 		err = sourceCmd(g, rest)
 	case "connection", "connections":
 		err = connectionCmd(g, rest)
+	case "cli", "clis":
+		err = cliCmd(g, rest)
 	case "mcp":
 		err = mcpCmd(g, rest)
 	case "mcp-server", "mcp-servers":

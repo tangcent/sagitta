@@ -2,7 +2,7 @@
 
 Sagitta is a local-first automation project for turning natural-language requests into inspectable workflows. An LLM helps work out the steps when you create or change a task. A background service then runs the saved workflow when its trigger fires.
 
-**Status** — Early implementation. Stages 1 to 3 of the [implementation plan](docs/implementation-plan.md) work from the CLI: plan a task from plain words in your agent session, review and register it, and let the background service run it on schedule. Workflows can include reviewed, sandboxed JavaScript and reuse versioned tools. Workflows can call GitHub with your credential, which Sagitta keeps by reference and never shows the code. Agents can drive drafts through the Sagitta skill or the MCP server (`sagitta install skills`, `sagitta install mcp`). Workflows can call tools on MCP servers you register (`sagitta mcp-server add`), and a draft can offer to install a missing one from a small curated catalog. Other integrations, the install script, the web dashboard and the desktop app described below are still design.
+**Status** — Early implementation. Stages 1 to 3 of the [implementation plan](docs/implementation-plan.md) work from the CLI: plan a task from plain words in your agent session, review and register it, and let the background service run it on schedule. Workflows can include reviewed, sandboxed JavaScript and reuse versioned tools. Workflows can call GitHub with your credential, which Sagitta keeps by reference and never shows the code. Agents can drive drafts through the Sagitta skill or the MCP server (`sagitta install skills`, `sagitta install mcp`). Workflows can call tools on MCP servers you register (`sagitta mcp-server add`), and a draft can offer to install a missing one from a small curated catalog. Workflows can also run a few fixed GitHub CLI (`gh`) operations with your own `gh` sign-in. Other integrations, the install script, the web dashboard and the desktop app described below are still design.
 
 ## Install
 
@@ -161,7 +161,14 @@ Workflows can also call the tools of an MCP server you register. Review the tool
 
 When a task needs something that is not installed, such as fetching web pages, the draft can come back with an `install` action from a small curated catalog. It shows the package, its pinned version and the commands to install it only for Sagitta or system-wide. Sagitta never runs them itself: run them, then `./sagitta draft recheck <draft> --revision <n>` registers the program and the planning continues. `draft decide <draft> --revision <n> --decline` plans without it.
 
-Workflows that call GitHub need a GitHub connection. Store a fine-grained token in your keychain and connect it; Sagitta keeps only the reference:
+Workflows can also run a few fixed GitHub CLI operations, such as listing pull requests, reading their checks and merging one at a given commit. These use your own `gh` sign-in, so Sagitta needs no GitHub token for them. Review shows each `gh` command. A draft that uses one waits until `gh` is installed and signed in, and then `draft recheck` continues it. `./sagitta cli list` shows what the service finds:
+
+```sh
+gh auth login
+./sagitta cli check gh
+```
+
+Workflows whose code calls GitHub need a GitHub connection. Store a fine-grained token in your keychain and connect it; Sagitta keeps only the reference:
 
 ```sh
 security add-generic-password -s sagitta-github -a sagitta -w

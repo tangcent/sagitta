@@ -49,7 +49,8 @@ func TestAgentEntryPoints(t *testing.T) {
 
 	serveLog := &lockedBuffer{}
 	srv := exec.Command(bin, "--home="+home, "serve", "--tick", "1h", "--extra-ca", ca)
-	srv.Env = append(os.Environ(), "SAGITTA_E2E_TOKEN=ghp_e2e_secret")
+	fakeGH := testutil.NewFakeGH(t)
+	srv.Env = append(os.Environ(), "SAGITTA_E2E_TOKEN=ghp_e2e_secret", "PATH="+fakeGH.Dir+":"+os.Getenv("PATH"))
 	srv.Stdout, srv.Stderr = serveLog, serveLog
 	if err := srv.Start(); err != nil {
 		t.Fatal(err)
@@ -84,6 +85,17 @@ func TestAgentEntryPoints(t *testing.T) {
 			t.Fatal("the service did not start")
 		}
 		time.Sleep(100 * time.Millisecond)
+	}
+	// The GitHub CLI is checked from the service, where runs use it.
+	if v, ok := cli("cli", "check", "gh"); !ok || v["status"] != "signed_out" || v["path"] != filepath.Join(fakeGH.Dir, "gh") {
+		t.Fatalf("cli check while signed out: %v", v)
+	}
+	fakeGH.SignIn()
+	if v, ok := cli("cli", "list"); !ok || len(v["items"].([]any)) != 1 || v["items"].([]any)[0].(map[string]any)["status"] != "signed_in" {
+		t.Fatalf("cli list: %v", v)
+	}
+	if v, ok := cli("cli", "check", "nope"); ok || v["error"].(map[string]any)["code"] != "not_found" {
+		t.Fatalf("cli check of an unknown program: %v", v)
 	}
 	signIn := func() {
 		t.Helper()

@@ -208,6 +208,10 @@ The source follows the same rules as a code step. Keep anything specific to one 
 
 Catalog entries with an "mcp" field are tools on MCP servers the user registered, named "mcp.<server>.<tool>@<version>". Call them like any operation. Their inputs are the tool's top-level arguments; their outputs are "result" (the tool's structured result, or its text parsed as JSON when possible), "text" (the text it returned) and any top-level fields of its declared output. Their effect follows the server's own read-only claim, so treat a write effect as real. Prefer a built-in operation or a small code step when either covers the need equally well, because an MCP server runs outside the code sandbox.
 
+## Command-line programs
+
+Catalog entries with a "cli" field run a curated command-line program, such as the GitHub CLI, with its own sign-in, named "cli.<program>.<operation>@<version>". Sagitta owns their argument templates: each input becomes one argument, so pass plain values, not flags or shell text. Use them when the user already works with that program, so the task needs no new credential. The user must install the program and sign in to it before the task is registered; Sagitta asks for that after review. They run outside the code sandbox, so treat a write effect as real.
+
 ## Rules
 
 - Use only operations in the catalog and only sources listed in the input. Use a source's path exactly as given. If the request needs a source or capability that is not available, ask the user, offering the available sources.

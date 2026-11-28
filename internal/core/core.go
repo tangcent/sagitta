@@ -82,6 +82,9 @@ type Config struct {
 	// Catalog is what Sagitta can offer to install when a draft needs a
 	// capability that is missing (serve passes catalog.Curated).
 	Catalog []catalog.Entry
+	// CLIDirs are folders searched first for curated command-line
+	// programs such as gh (tests).
+	CLIDirs []string
 }
 
 // Core coordinates tasks and runs.

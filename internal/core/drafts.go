@@ -592,12 +592,16 @@ const CodeSignIn = "sign_in_required"
 // not signed in, the draft needs input with a sign_in action at revision
 // next instead of the review action already set.
 func (c *Core) requireSignIn(d *store.Draft, review workflow.Review, next int) error {
-	if len(review.Connections) == 0 {
+	if len(review.Connections) == 0 && len(review.CLIs) == 0 {
 		return nil
 	}
 	needs, err := c.connectionNeeds(context.Background(), review.Connections)
-	if err != nil || len(needs) == 0 {
+	if err != nil {
 		return err
+	}
+	needs = append(needs, c.cliNeeds(context.Background(), review.CLIs)...)
+	if len(needs) == 0 {
+		return nil
 	}
 	d.State = store.DraftNeedsInput
 	d.Body.NextAction, _ = json.Marshal(signInAction(d.ID, next, needs))
