@@ -656,6 +656,35 @@ func printReview(w io.Writer, r workflow.Review) {
 	fmt.Fprintf(w, "  model steps: %d\n", r.ModelSteps)
 	fmt.Fprintf(w, "  pinned operations: %s\n", strings.Join(r.Dependencies, ", "))
 	fmt.Fprintf(w, "  content hash: %s\n", r.ContentHash[:12])
+	for _, c := range r.Code {
+		fmt.Fprintf(w, "  code of step %s (approving this version approves exactly this code):\n", c.ID)
+		for i, line := range strings.Split(strings.TrimRight(c.Source, "\n"), "\n") {
+			fmt.Fprintf(w, "    %3d | %s\n", i+1, line)
+		}
+		p := c.Permissions
+		if len(p.Hosts)+len(p.WriteHosts)+len(p.ReadPaths)+len(p.Ops) == 0 {
+			fmt.Fprintln(w, "    permissions: none (no network, files or operations)")
+		}
+	}
+}
+
+// printCodeActivity lists a code step's host calls and console output.
+func printCodeActivity(w io.Writer, calls []coderun.Call, logs []string) {
+	for _, c := range calls {
+		switch {
+		case c.Denied:
+			fmt.Fprintf(w, "         DENIED %s %s: %s\n", c.Kind, c.Target, c.Error)
+		case c.Error != "":
+			fmt.Fprintf(w, "         %s %s failed: %s\n", c.Kind, c.Target, c.Error)
+		case c.Status != 0:
+			fmt.Fprintf(w, "         %s %s -> %d\n", c.Kind, c.Target, c.Status)
+		default:
+			fmt.Fprintf(w, "         %s %s\n", c.Kind, c.Target)
+		}
+	}
+	for _, l := range logs {
+		fmt.Fprintf(w, "         log: %s\n", l)
+	}
 }
 
 func shortTrigger(t workflow.Trigger) string {
@@ -748,6 +777,7 @@ func printRun(w io.Writer, r store.Run) {
 				dur = s.FinishedAt.Sub(s.StartedAt).Round(time.Millisecond).String()
 			}
 			fmt.Fprintf(w, "    %d. %-14s %-24s %-10s %s%s\n", s.Index+1, s.ID, s.Uses, s.Status, dur, extra)
+			printCodeActivity(w, s.Calls, s.Logs)
 		}
 	}
 	if len(r.Outputs) > 0 {

@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/tangcent/sagitta/internal/coderun"
 	"github.com/tangcent/sagitta/internal/model"
 	"github.com/tangcent/sagitta/internal/ops"
 	"github.com/tangcent/sagitta/internal/schema"
@@ -48,6 +49,15 @@ type StepRecord struct {
 	OutputTokens *int64          `json:"output_tokens,omitempty"`
 	UsageKnown   bool            `json:"usage_known"`
 	Output       map[string]any  `json:"output,omitempty"`
+	// Calls and Logs are a code step's host calls (denied ones marked)
+	// and console output.
+	Calls []coderun.Call `json:"calls,omitempty"`
+	Logs  []string       `json:"logs,omitempty"`
+}
+
+// Denials returns a code step's refused host calls.
+func (s StepRecord) Denials() []coderun.Call {
+	return coderun.Result{Calls: s.Calls}.Denials()
 }
 
 // Result is the outcome of a run.
@@ -74,7 +84,13 @@ type Runner struct {
 	// RetryDelay is the pause before retrying a transient failure.
 	RetryDelay time.Duration
 	Now        func() time.Time
+	// Code configures the isolated code runtime; the zero value runs this
+	// executable as the worker.
+	Code coderun.Config
 }
+
+// DefaultCodeTimeout applies to code steps without timeout_seconds.
+const DefaultCodeTimeout = coderun.DefaultTimeout
 
 func (r *Runner) now() time.Time {
 	if r.Now != nil {
@@ -98,10 +114,14 @@ func (r *Runner) Run(ctx context.Context, def workflow.Definition, state map[str
 
 	for i, step := range def.Steps {
 		rec := StepRecord{Index: i, ID: step.ID, StartedAt: r.now()}
-		if step.Model != nil {
+		switch {
+		case step.Code != nil:
+			rec.Uses = "code"
+			rec.Effect = workflow.CodeEffect(*step.Code, r.Ops)
+		case step.Model != nil:
 			rec.Uses = "model"
 			rec.Effect = workflow.EffectNone
-		} else {
+		default:
 			rec.Uses = step.Op
 			name, ver := workflow.SplitOp(step.Op)
 			if op, ok := r.Ops.Get(name, ver); ok {
@@ -135,14 +155,20 @@ func (r *Runner) Run(ctx context.Context, def workflow.Definition, state map[str
 			res.EffectStarted = true
 		}
 		timeout := DefaultStepTimeout
+		if step.Code != nil {
+			timeout = DefaultCodeTimeout
+		}
 		if step.TimeoutSeconds > 0 {
 			timeout = time.Duration(step.TimeoutSeconds) * time.Second
 		}
 		sctx, cancel := context.WithTimeout(ctx, timeout)
 		var out map[string]any
-		if step.Model != nil {
+		switch {
+		case step.Code != nil:
+			out, err = r.runCode(sctx, step, in, env, timeout, &rec)
+		case step.Model != nil:
 			out, err = r.runModel(sctx, step, in, &rec)
-		} else {
+		default:
 			out, err = r.runOp(sctx, step, in, env, &rec)
 		}
 		cancel()
@@ -210,6 +236,47 @@ func (r *Runner) runOp(ctx context.Context, step workflow.Step, in map[string]an
 		}
 	}
 	return nil, err
+}
+
+// opCaller lets a code step call registered operations, sharing the run's
+// state and results. The code runtime has already checked the permission.
+type opCaller struct {
+	ops *ops.Registry
+	env *ops.Env
+}
+
+func (c opCaller) CallOp(ctx context.Context, ref string, in map[string]any) (map[string]any, error) {
+	name, ver := workflow.SplitOp(ref)
+	op, ok := c.ops.Get(name, ver)
+	if !ok {
+		return nil, fmt.Errorf("operation %s is not installed", ref)
+	}
+	return op.Run(ctx, c.env, in)
+}
+
+func (r *Runner) runCode(ctx context.Context, step workflow.Step, in map[string]any, env *ops.Env, timeout time.Duration, rec *StepRecord) (map[string]any, error) {
+	sc, err := schema.Parse(step.Code.OutputSchema)
+	if err != nil {
+		return nil, err
+	}
+	input, _ := json.Marshal(in)
+	cfg := r.Code
+	cfg.Ops = opCaller{ops: r.Ops, env: env}
+	cfg.Timeout = timeout
+	rec.Attempts = 1
+	res, err := coderun.Run(ctx, cfg, coderun.Job{Source: step.Code.Source, Input: input, Permissions: step.Code.Permissions})
+	rec.Calls, rec.Logs = res.Calls, res.Logs
+	if err != nil {
+		return nil, err
+	}
+	var v any
+	if err := json.Unmarshal(res.Output, &v); err != nil {
+		return nil, err
+	}
+	if err := sc.Validate(v); err != nil {
+		return nil, fmt.Errorf("code output does not match output_schema: %v", err)
+	}
+	return v.(map[string]any), nil
 }
 
 func (r *Runner) runModel(ctx context.Context, step workflow.Step, in map[string]any, rec *StepRecord) (map[string]any, error) {
