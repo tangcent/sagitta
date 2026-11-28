@@ -18,6 +18,9 @@ type Request struct {
 	OutputSchema json.RawMessage `json:"output_schema"`
 	// ValidationError is set on the retry after a reply failed the schema.
 	ValidationError string `json:"validation_error,omitempty"`
+	// Provider names the configured provider to use; empty means the
+	// default. Only Router reads it.
+	Provider string `json:"provider,omitempty"`
 }
 
 // Usage is provider-reported token usage. Known is false when the provider
@@ -77,4 +80,21 @@ func (f *Fake) Calls() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return len(f.Requests)
+}
+
+// Router dispatches each request to the provider its Provider field names.
+type Router struct {
+	Resolve func(name string) (Provider, error)
+}
+
+// Name implements Provider.
+func (r *Router) Name() string { return "router" }
+
+// Complete implements Provider.
+func (r *Router) Complete(ctx context.Context, req Request) (Response, error) {
+	p, err := r.Resolve(req.Provider)
+	if err != nil {
+		return Response{}, err
+	}
+	return p.Complete(ctx, req)
 }

@@ -2,7 +2,7 @@
 
 Sagitta is a local-first automation project for turning natural-language requests into inspectable workflows. An LLM helps work out the steps when you create or change a task. A background service then runs the saved workflow when its trigger fires.
 
-**Status** — Early implementation. The runtime, task management and scheduler from stage 1 of the [implementation plan](docs/implementation-plan.md) work from the CLI with hand-written workflows. Natural-language planning, generated code, integrations and the other entry points described below are still design.
+**Status** — Early implementation. Stages 1 and 2 of the [implementation plan](docs/implementation-plan.md) work from the CLI: plan a task from plain words in your agent session, review and register it, and let the background service run it on schedule. Generated code, integrations and the other entry points described below are still design.
 
 ## Install
 
@@ -77,13 +77,53 @@ Requires Go 1.26. The service stores everything in one directory (default `~/Lib
 go build -o sagitta ./cmd/sagitta
 ```
 
-Start the service in the foreground. `--model fake` enables a deterministic stand-in model provider so model steps can run; without it, model steps fail with "no model provider is configured".
+Start the service in the foreground:
 
 ```sh
-./sagitta serve --model fake
+./sagitta serve
 ```
 
-In another terminal, register and run the first workflow. Its fixture path must be absolute:
+### Plan a task from plain words
+
+Planning happens in the agent session you already use (Claude Code, Codex or another). Sagitta hands the session a brief with the request, the operation catalog, the registered sources and the workflow format. The session writes the workflow and submits it. Sagitta validates it and shows the review. No planner API key is needed.
+
+Register the source the task should read, then describe the task:
+
+```sh
+./sagitta source add reviews --fixture examples/review-requests/fixture.json --description "review requests and comments"
+./sagitta draft create "Every five minutes, check my configured source for new review requests. Log explicit requests directly, summarize ambiguous comments, and remember what was handled."
+```
+
+The draft waits for the workflow. In your agent session, read the brief and submit the workflow the session writes:
+
+```sh
+./sagitta draft brief <draft>
+./sagitta draft submit <draft> --revision <n> -f workflow.json --summary "what it does, in two or three sentences"
+```
+
+An invalid workflow is rejected with every problem listed, and the draft stays as it was, so the session can fix it and submit again. A valid one makes the draft ready for review: it shows the trigger, every step and what it reads and writes. `draft answer` records more instructions from you for the session to pick up in the brief. Test the draft, then register it to approve that version:
+
+```sh
+./sagitta draft test <draft>
+./sagitta draft register <draft> --revision <n>
+```
+
+`draft create "<change>" --task <task>` starts a change to an existing task the same way. Every draft command takes `--json` and returns `draft_id`, `revision`, `state`, `next_action` and `summary`, so an agent can drive it.
+
+### Model steps
+
+Model steps run unattended in the service and need a model provider. DeepSeek works through its JSON mode. The API key stays where it is; Sagitta stores only a reference to it. `keychain:SERVICE` reads a generic password from the login keychain, which also works when the service runs as a launch agent. `env:NAME` reads a variable from the service's environment (default `env:DEEPSEEK_API_KEY`).
+
+```sh
+security add-generic-password -s sagitta-deepseek -a sagitta -w   # prompts for the key
+./sagitta provider set deepseek --type deepseek --key-ref keychain:sagitta-deepseek
+```
+
+The default model is `deepseek-flash` with thinking off (`--effort none`); `--effort low|high|max` turns it on. A Claude provider (`--type anthropic`) also works for model steps. Adding `--planner` to a provider makes the service plan drafts itself with that provider instead of handing them to your agent session; `draft create --planner agent|service` chooses per draft.
+
+### Hand-written workflows and a fake model
+
+`serve --model fake` replaces the configured provider for model steps with a deterministic stand-in, so workflows run without an API key. To register and run the first workflow by hand (its fixture path must be absolute):
 
 ```sh
 sed "s#__FIXTURE__#$PWD/examples/review-requests/fixture.json#" examples/review-requests/workflow.json > /tmp/review-requests.json
@@ -93,12 +133,12 @@ sed "s#__FIXTURE__#$PWD/examples/review-requests/fixture.json#" examples/review-
 ./sagitta run list
 ```
 
-The first run logs the explicit review request and makes one model call for the ambiguous comment. Running it again makes zero model calls, because the task remembers what it handled. Other commands: `task list|show|edit|pause|resume|delete`, `run show|cancel`, `ops list`, and `--json` on any of them. `sagitta help` lists them all.
+The first run logs the explicit review request and makes one model call for the ambiguous comment. Running it again makes zero model calls, because the task remembers what it handled. Other commands: `task list|show|edit|pause|resume|delete`, `run show|cancel`, `ops list`, `draft list|show`, `provider list|remove`, `source list|remove`, and `--json` on any of them. `sagitta help` lists them all.
 
 To keep the service running after the terminal closes, install it as a per-user launch agent (macOS):
 
 ```sh
-./sagitta service install --model fake
+./sagitta service install
 ./sagitta service status
 ./sagitta service uninstall
 ```

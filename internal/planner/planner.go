@@ -1,0 +1,211 @@
+// Package planner turns a natural-language task request into a validated
+// workflow definition, or into one question for the user, using a model
+// provider and the catalog of registered operations.
+//
+// The planner runs only while a draft is created or answered. Scheduled
+// runs execute stored definitions and never reach this package.
+package planner
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/tangcent/sagitta/internal/model"
+	"github.com/tangcent/sagitta/internal/schema"
+	"github.com/tangcent/sagitta/internal/workflow"
+)
+
+// MaxAttempts bounds planner calls per planning step. A reply whose
+// workflow does not validate is retried with the errors included.
+const MaxAttempts = 3
+
+// Source is a registered, named data source the planner may use.
+type Source struct {
+	Name        string `json:"name"`
+	Type        string `json:"type"` // "fixture"
+	Path        string `json:"path"`
+	Description string `json:"description,omitempty"`
+}
+
+// Turn is one exchange in the draft conversation.
+type Turn struct {
+	Role string `json:"role"`
+	Text string `json:"text"`
+}
+
+// Input is everything the planner sees.
+type Input struct {
+	Request         string               `json:"request"`
+	Conversation    []Turn               `json:"conversation,omitempty"`
+	CurrentWorkflow *workflow.Definition `json:"current_workflow,omitempty"`
+	Catalog         []workflow.OpSpec    `json:"catalog"`
+	Sources         []Source             `json:"sources"`
+	TimeZone        string               `json:"local_time_zone"`
+	Now             time.Time            `json:"now"`
+	Errors          []string             `json:"previous_attempt_errors,omitempty"`
+}
+
+// Result is the planner's outcome.
+type Result struct {
+	// Status is "ready" (Definition is set) or "needs_input" (Question is set).
+	Status     string
+	Summary    string
+	Question   string
+	Options    []string
+	Definition workflow.Definition
+	Usage      Usage
+}
+
+// Usage totals the planner's model calls.
+type Usage struct {
+	Calls         int
+	InputTokens   int64
+	OutputTokens  int64
+	UsageComplete bool
+}
+
+// Planner plans tasks.
+type Planner struct {
+	Provider model.Provider
+	Catalog  workflow.Catalog
+}
+
+type reply struct {
+	Status       string   `json:"status"`
+	Summary      string   `json:"summary"`
+	Question     string   `json:"question"`
+	Options      []string `json:"options"`
+	WorkflowJSON string   `json:"workflow_json"`
+}
+
+// OutputSchema is the shape every planner reply must have.
+var OutputSchema = json.RawMessage(`{
+  "type": "object",
+  "required": ["status", "summary", "question", "options", "workflow_json"],
+  "additionalProperties": false,
+  "properties": {
+    "status": {"type": "string", "enum": ["ready", "needs_input"]},
+    "summary": {"type": "string", "description": "Two or three plain sentences: what the task does, when it runs, what it writes, and any choice you made on the user's behalf."},
+    "question": {"type": "string", "description": "One question for the user when status is needs_input; otherwise empty."},
+    "options": {"type": "array", "items": {"type": "string"}, "description": "Suggested answers to the question; may be empty."},
+    "workflow_json": {"type": "string", "description": "The complete workflow definition as a JSON document when status is ready; otherwise empty."}
+  }
+}`)
+
+// Plan runs one planning step.
+func (p *Planner) Plan(ctx context.Context, in Input) (Result, error) {
+	if p.Provider == nil {
+		return Result{}, fmt.Errorf("no planner model provider is configured; set one with `sagitta provider set`")
+	}
+	sc, err := schema.Parse(OutputSchema)
+	if err != nil {
+		return Result{}, err
+	}
+	usage := Usage{UsageComplete: true}
+	for attempt := 1; attempt <= MaxAttempts; attempt++ {
+		payload, _ := json.Marshal(in)
+		resp, err := p.Provider.Complete(ctx, model.Request{Instructions: Instructions, Input: payload, OutputSchema: OutputSchema})
+		usage.Calls++
+		if resp.Usage.Known {
+			usage.InputTokens += resp.Usage.InputTokens
+			usage.OutputTokens += resp.Usage.OutputTokens
+		} else {
+			usage.UsageComplete = false
+		}
+		if err != nil {
+			return Result{Usage: usage}, fmt.Errorf("planner model call failed: %w", err)
+		}
+		problems := []string{}
+		var r reply
+		var v any
+		if err := json.Unmarshal([]byte(resp.Text), &v); err != nil {
+			problems = append(problems, "reply is not valid JSON: "+err.Error())
+		} else if err := sc.Validate(v); err != nil {
+			problems = append(problems, err.Error())
+		} else {
+			_ = json.Unmarshal([]byte(resp.Text), &r)
+		}
+		if len(problems) == 0 {
+			switch r.Status {
+			case "needs_input":
+				if strings.TrimSpace(r.Question) == "" {
+					problems = append(problems, "status is needs_input but question is empty")
+					break
+				}
+				return Result{Status: "needs_input", Summary: r.Summary, Question: r.Question, Options: r.Options, Usage: usage}, nil
+			case "ready":
+				def, perr := parseWorkflow(r.WorkflowJSON, p.Catalog)
+				if perr != nil {
+					problems = append(problems, perr.Error())
+					break
+				}
+				return Result{Status: "ready", Summary: r.Summary, Definition: def, Usage: usage}, nil
+			}
+		}
+		in.Errors = problems
+	}
+	return Result{Usage: usage}, fmt.Errorf("the planner did not produce a valid workflow after %d attempts: %s", MaxAttempts, strings.Join(in.Errors, "; "))
+}
+
+func parseWorkflow(s string, cat workflow.Catalog) (workflow.Definition, error) {
+	var d workflow.Definition
+	dec := json.NewDecoder(strings.NewReader(s))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&d); err != nil {
+		return d, fmt.Errorf("workflow_json is not a valid workflow document: %v", err)
+	}
+	return workflow.Validate(d, cat)
+}
+
+// Guide describes the workflow format and the planning rules. The service
+// planner and agent sessions that plan a draft themselves both use it.
+const Guide = `## Workflow format
+
+A workflow document has this shape:
+
+{
+  "name": "short-kebab-case-name",
+  "description": "one sentence",
+  "trigger": {"type": "cron", "schedule": "<5-field cron>", "timezone": "<IANA zone>", "missed": "catch_up_once"},
+  "steps": [ ...ordered steps... ]
+}
+
+- trigger.type is "cron" or "manual". Use the user's local time zone unless they name another. missed is "catch_up_once" (run once after downtime, the default) or "skip".
+- Each step has a unique "id" (lowercase letters, digits, underscores, starting with a letter) and either "op" (an operation from the catalog, written exactly as "name@version") or "model" (an explicit model call).
+- "input" maps the operation's input names to values. A value is literal JSON, or a reference to an earlier step's output written as {"$ref": "<step_id>.<output_name>"}. Inputs marked literal_only must be literals. Types must match the catalog.
+- "when": {"ref": "<step_id>.<output_name>", "is": "nonempty" | "empty" | "true" | "false"} skips the step unless the condition holds. A skipped step's outputs read as null.
+- A model step looks like {"id": "...", "model": {"instructions": "...", "output_schema": {...}}, "input": {...}}. Its inputs are sent to the model as JSON. output_schema must be an object schema with properties; the property names become the step's outputs. Supported schema keywords: type, properties, required, additionalProperties (false), items, enum, minItems, maxLength, description.
+
+## Rules
+
+- Use only operations in the catalog and only sources listed in the input. Use a source's path exactly as given. If the request needs a source or capability that is not available, ask the user, offering the available sources.
+- Do deterministic work with operations: reading, filtering, comparing state, logging. Use a model step only for interpretation, such as summarizing text whose meaning is unclear.
+- Make runs with nothing to do cheap: put "when" conditions on model steps and write steps so that a run with no new items makes zero model calls.
+- To remember what was handled between runs, filter with state.filter_unseen near the start and record with state.mark_seen as the last step. State is saved only when the whole run succeeds.
+- Results go to the run history with result.log; that is the only write destination today.
+- When editing an existing workflow, change only what the request asks for. Keep the other steps, their ids and their pinned operation versions exactly as they are, because changing runnable steps requires a new approval.
+- The summary is for the person who will approve the task: plain sentences, no jargon.
+`
+
+// Instructions is the service planner's system prompt. It is fixed text so
+// the prompt prefix stays stable across calls.
+const Instructions = `You plan automation tasks for Sagitta, a local service that runs saved workflows on a schedule. Planning happens once; every scheduled run then executes the saved workflow without you. Your job is to turn the user's request into a workflow that does as much as possible with fixed operations, and uses a model step only where the task needs judgment.
+
+The input JSON gives you the user's request, the conversation so far (earlier questions and the user's answers), the current workflow when the user is editing an existing task, the catalog of registered operations, the registered data sources, the user's local time zone, and errors from your previous attempt if it was rejected.
+
+Reply with JSON matching the output schema. Use status "ready" with a complete workflow in workflow_json when you can build the task. Use status "needs_input" with one question when a missing fact would change what the task reads, writes or when it runs, and you cannot settle it from the input. Do not ask about things with a sensible default; choose the default and say so in the summary.
+
+If previous_attempt_errors is present, fix every listed problem.
+
+` + Guide
+
+// AgentIntro frames the guide for an agent session that plans a draft
+// itself and submits the workflow with ` + "`sagitta draft submit`" + `.
+const AgentIntro = `You are planning a Sagitta task in your own session. Sagitta is a local service that runs saved workflows on a schedule; planning happens once, here, and every scheduled run then executes the saved workflow without any agent. Turn the user's request into a workflow that does as much as possible with fixed operations, and uses a model step only where the task needs judgment.
+
+The brief's input gives you the user's request, the conversation so far, the current workflow when the user is editing an existing task, the catalog of registered operations, the registered data sources and the user's local time zone. Ask the user in your conversation when a missing fact would change what the task reads, writes or when it runs; otherwise choose a sensible default and say so in the summary. Write the workflow document to a file and submit it with the command in the brief. If Sagitta rejects it, fix every listed problem and submit again.
+
+`

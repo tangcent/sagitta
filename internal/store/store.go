@@ -146,6 +146,21 @@ var migrations = []string{
 		effect TEXT NOT NULL,
 		PRIMARY KEY (run_id, idx)
 	);`,
+	`CREATE TABLE settings (
+		key TEXT PRIMARY KEY,
+		value_json TEXT NOT NULL,
+		updated_at INTEGER NOT NULL
+	);
+	CREATE TABLE drafts (
+		id TEXT PRIMARY KEY,
+		revision INTEGER NOT NULL,
+		state TEXT NOT NULL,
+		task_id TEXT,
+		record_json TEXT NOT NULL,
+		created_at INTEGER NOT NULL,
+		updated_at INTEGER NOT NULL
+	);
+	CREATE INDEX drafts_by_update ON drafts(updated_at);`,
 }
 
 // Open opens (creating if needed) the database at path and applies

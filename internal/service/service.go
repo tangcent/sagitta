@@ -4,9 +4,11 @@ package service
 
 import (
 	"context"
+
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/tangcent/sagitta/internal/planner"
 	"net"
 	"net/http"
 	"os"
@@ -70,6 +72,20 @@ func Handler(c *core.Core) http.Handler {
 	mux.HandleFunc("GET /v1/runs", h.listRuns)
 	mux.HandleFunc("GET /v1/runs/{id}", h.getRun)
 	mux.HandleFunc("POST /v1/runs/{id}/cancel", h.cancelRun)
+	mux.HandleFunc("GET /v1/providers", h.listProviders)
+	mux.HandleFunc("PUT /v1/providers/{name}", h.setProvider)
+	mux.HandleFunc("DELETE /v1/providers/{name}", h.removeProvider)
+	mux.HandleFunc("GET /v1/sources", h.listSources)
+	mux.HandleFunc("PUT /v1/sources/{name}", h.addSource)
+	mux.HandleFunc("DELETE /v1/sources/{name}", h.removeSource)
+	mux.HandleFunc("GET /v1/drafts", h.listDrafts)
+	mux.HandleFunc("POST /v1/drafts", h.createDraft)
+	mux.HandleFunc("GET /v1/drafts/{id}", h.getDraft)
+	mux.HandleFunc("POST /v1/drafts/{id}/answer", h.answerDraft)
+	mux.HandleFunc("POST /v1/drafts/{id}/register", h.registerDraft)
+	mux.HandleFunc("POST /v1/drafts/{id}/test", h.testDraft)
+	mux.HandleFunc("GET /v1/drafts/{id}/brief", h.briefDraft)
+	mux.HandleFunc("POST /v1/drafts/{id}/submit", h.submitDraft)
 	return mux
 }
 
@@ -93,7 +109,7 @@ func write(w http.ResponseWriter, v any, err error) {
 				status = http.StatusBadRequest
 			case core.CodeNotFound:
 				status = http.StatusNotFound
-			case core.CodeConflict, core.CodeNotActive:
+			case core.CodeConflict, core.CodeNotActive, core.CodeStale:
 				status = http.StatusConflict
 			}
 		}
@@ -210,4 +226,151 @@ func (h *handler) getRun(w http.ResponseWriter, r *http.Request) {
 func (h *handler) cancelRun(w http.ResponseWriter, r *http.Request) {
 	run, err := h.c.CancelRun(r.PathValue("id"))
 	write(w, run, err)
+}
+
+func decodeInto(r *http.Request, v any) error {
+	dec := json.NewDecoder(http.MaxBytesReader(nil, r.Body, 1<<20))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(v); err != nil {
+		return &core.Error{Code: core.CodeInvalid, Message: "invalid request body: " + err.Error()}
+	}
+	return nil
+}
+
+// ProviderRequest sets a provider.
+type ProviderRequest struct {
+	core.ProviderConfig
+	Planner bool `json:"planner,omitempty"`
+	Runtime bool `json:"runtime,omitempty"`
+}
+
+func (h *handler) listProviders(w http.ResponseWriter, r *http.Request) {
+	ps, err := h.c.Providers()
+	write(w, ps, err)
+}
+
+func (h *handler) setProvider(w http.ResponseWriter, r *http.Request) {
+	var req ProviderRequest
+	if err := decodeInto(r, &req); err != nil {
+		write(w, nil, err)
+		return
+	}
+	req.Name = r.PathValue("name")
+	ps, err := h.c.SetProvider(req.ProviderConfig, req.Planner, req.Runtime)
+	write(w, ps, err)
+}
+
+func (h *handler) removeProvider(w http.ResponseWriter, r *http.Request) {
+	ps, err := h.c.RemoveProvider(r.PathValue("name"))
+	write(w, ps, err)
+}
+
+func (h *handler) listSources(w http.ResponseWriter, r *http.Request) {
+	ss, err := h.c.Sources()
+	write(w, ss, err)
+}
+
+func (h *handler) addSource(w http.ResponseWriter, r *http.Request) {
+	var s planner.Source
+	if err := decodeInto(r, &s); err != nil {
+		write(w, nil, err)
+		return
+	}
+	s.Name = r.PathValue("name")
+	ss, err := h.c.AddSource(s)
+	write(w, ss, err)
+}
+
+func (h *handler) removeSource(w http.ResponseWriter, r *http.Request) {
+	ss, err := h.c.RemoveSource(r.PathValue("name"))
+	write(w, ss, err)
+}
+
+// DraftRequest starts a draft.
+type DraftRequest struct {
+	Request string `json:"request"`
+	Task    string `json:"task,omitempty"`
+	// Planner is "service", "agent" or empty (service when a planner
+	// provider is configured, agent otherwise).
+	Planner string `json:"planner,omitempty"`
+}
+
+// DraftSubmit is a workflow planned by an agent session for a draft.
+type DraftSubmit struct {
+	Revision int                 `json:"revision"`
+	Summary  string              `json:"summary"`
+	Workflow workflow.Definition `json:"workflow"`
+}
+
+// DraftAnswer answers or registers a draft at a revision.
+type DraftAnswer struct {
+	Revision int    `json:"revision"`
+	Text     string `json:"text,omitempty"`
+}
+
+func (h *handler) listDrafts(w http.ResponseWriter, r *http.Request) {
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	ds, err := h.c.ListDrafts(limit)
+	write(w, ds, err)
+}
+
+func (h *handler) createDraft(w http.ResponseWriter, r *http.Request) {
+	var req DraftRequest
+	if err := decodeInto(r, &req); err != nil {
+		write(w, nil, err)
+		return
+	}
+	d, err := h.c.CreateDraft(r.Context(), req.Request, req.Task, req.Planner)
+	write(w, d, err)
+}
+
+func (h *handler) getDraft(w http.ResponseWriter, r *http.Request) {
+	d, err := h.c.GetDraft(r.PathValue("id"))
+	write(w, d, err)
+}
+
+func (h *handler) answerDraft(w http.ResponseWriter, r *http.Request) {
+	var req DraftAnswer
+	if err := decodeInto(r, &req); err != nil {
+		write(w, nil, err)
+		return
+	}
+	d, err := h.c.AnswerDraft(r.Context(), r.PathValue("id"), req.Revision, req.Text)
+	write(w, d, err)
+}
+
+// RegisterResponse is the draft plus the registration result.
+type RegisterResponse struct {
+	Draft    core.DraftView       `json:"draft"`
+	Register *core.RegisterResult `json:"registration,omitempty"`
+}
+
+func (h *handler) registerDraft(w http.ResponseWriter, r *http.Request) {
+	var req DraftAnswer
+	if err := decodeInto(r, &req); err != nil {
+		write(w, nil, err)
+		return
+	}
+	d, res, err := h.c.RegisterDraft(r.PathValue("id"), req.Revision)
+	write(w, RegisterResponse{Draft: d, Register: res}, err)
+}
+
+func (h *handler) testDraft(w http.ResponseWriter, r *http.Request) {
+	res, err := h.c.TestDraft(r.Context(), r.PathValue("id"))
+	write(w, res, err)
+}
+
+func (h *handler) briefDraft(w http.ResponseWriter, r *http.Request) {
+	b, err := h.c.Brief(r.PathValue("id"))
+	write(w, b, err)
+}
+
+func (h *handler) submitDraft(w http.ResponseWriter, r *http.Request) {
+	var req DraftSubmit
+	if err := decodeInto(r, &req); err != nil {
+		write(w, nil, err)
+		return
+	}
+	d, err := h.c.SubmitDraft(r.PathValue("id"), req.Revision, req.Workflow, req.Summary)
+	write(w, d, err)
 }
