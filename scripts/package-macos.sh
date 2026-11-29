@@ -25,7 +25,8 @@ for arch in arm64 amd64; do
     CGO_ENABLED=0 GOOS=darwin GOARCH=$arch go build -trimpath -o "$build/sagitta" ./cmd/sagitta
     COPYFILE_DISABLE=1 tar -C "$build" -czf "$build/sagitta-$version-darwin-$arch.tar.gz" sagitta
 done
-cp "$repo/scripts/install.sh" "$build/install.sh"
+sed "s/^packaged_version=$/packaged_version=$version/" "$repo/scripts/install.sh" > "$build/install.sh"
+chmod +x "$build/install.sh"
 (
     cd "$build"
     shasum -a 256 "sagitta-$version-darwin-arm64.tar.gz" "sagitta-$version-darwin-amd64.tar.gz" > SHA256SUMS

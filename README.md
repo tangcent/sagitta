@@ -11,11 +11,29 @@ Every install starts from the same base: the Sagitta CLI and its background serv
 | Method | How |
 | --- | --- |
 | Desktop app | Download and run the installer. It includes the CLI and background service, and its settings can add the other components. |
-| CLI | Follow the macOS installation guide to install a release build. |
+| CLI | Run the macOS shell installer below. |
 | Agent skill | Install the CLI, then run `sagitta install skills`. |
 | MCP server | Install the CLI, then run `sagitta install mcp`. |
 
-Release builds include a checksum manifest and a standalone installer for macOS. The installer installs the CLI and registers the background service. Add optional components from the CLI after setup. See [Install Sagitta on macOS](docs/install.md).
+### Install from a macOS terminal
+
+```sh
+curl -fsSL https://github.com/tangcent/sagitta/releases/latest/download/install.sh | sh
+```
+
+To install the CLI and service and configure the Sagitta skill and MCP server
+for Claude Code and Codex on your PATH, pass the components up front:
+
+```sh
+curl -fsSL https://github.com/tangcent/sagitta/releases/latest/download/install.sh | sh -s -- --with skills,mcp
+```
+
+The installer checks the archive checksum and registers the per-user
+background service. If no release is listed yet, [build from source](#development).
+See the [macOS installation guide](docs/install.md) for version-pinned, offline,
+and upgrade instructions.
+
+Add the optional components you want after setup.
 
 ```sh
 sagitta install web

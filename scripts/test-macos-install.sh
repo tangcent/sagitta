@@ -26,7 +26,7 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
-unset SAGITTA_HOME SAGITTA_SOCKET
+unset SAGITTA_HOME SAGITTA_SOCKET CLAUDE_CONFIG_DIR
 export HOME="$work/home"
 export TEST_LAUNCHCTL="$work/launchctl"
 export PATH="$work/bin:$PATH"
@@ -58,12 +58,53 @@ install() {
     sh "$assets/install.sh" "$version" --archive-dir "$assets" "$@"
 }
 installed=$HOME/.local/bin/sagitta
-data=$work/data
+data=$work/'service data'
 plist=$HOME/Library/LaunchAgents/dev.sagitta.service.plist
-install --home "$data"
+cat "$assets/install.sh" | sh -s -- --archive-dir "$assets" --home "$data"
 [ -x "$installed" ]
 [ -f "$TEST_LAUNCHCTL.loaded" ]
 [ "$(/usr/libexec/PlistBuddy -c 'Print :ProgramArguments:0' "$plist")" = "$(cd "$(dirname "$installed")" && pwd -P)/sagitta" ]
+
+export TEST_SAGITTA_EXE="$installed" TEST_SAGITTA_DATA="$data"
+cat > "$work/bin/agent" <<'FAKE'
+#!/bin/sh
+set -eu
+test "$PWD" = "$HOME"
+client=${0##*/}
+case "$client:$*" in
+    'codex:mcp get sagitta') [ -f "$HOME/.codex-registered" ]; exit ;;
+    'claude:mcp add --scope user sagitta -- '*)
+        shift 6
+        [ ! -f "$HOME/.claude.json" ]
+        printf '%s\n' '{"mcpServers":{"sagitta":{}}}' > "$HOME/.claude.json"
+        ;;
+    'codex:mcp add sagitta -- '*)
+        shift 4
+        [ ! -f "$HOME/.codex-registered" ]
+        touch "$HOME/.codex-registered"
+        ;;
+    *) exit 99 ;;
+esac
+test "$#" -eq 4
+test "$1" = "$TEST_SAGITTA_EXE"
+test "$2" = --home
+test "$3" = "$TEST_SAGITTA_DATA"
+test "$4" = mcp
+FAKE
+chmod +x "$work/bin/agent"
+ln -s agent "$work/bin/claude"
+ln -s agent "$work/bin/codex"
+install_from_pipe() {
+    # Match the README: the packaged script supplies its own release tag.
+    cat "$assets/install.sh" | sh -s -- --archive-dir "$assets" --with skills,mcp
+}
+install_from_pipe
+test -s "$HOME/.claude/skills/sagitta/SKILL.md"
+test -s "$HOME/.agents/skills/sagitta/SKILL.md"
+test -s "$HOME/.claude.json"
+test -f "$HOME/.codex-registered"
+# Repeated installs must not replace an existing MCP registration.
+install_from_pipe
 
 "$installed" --home "$data" service install --model fake
 
