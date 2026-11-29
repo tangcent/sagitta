@@ -18,7 +18,7 @@ Stages 1 through 3 are implemented. Model steps have been checked against the li
 - `sagitta draft create "<request>"` stores a draft. By default the calling agent session plans it: the draft comes back as `needs_input` with a `plan` action, `draft brief` gives the session the request, conversation, catalog, sources and workflow format, and `draft submit` hands back the workflow. Sagitta validates it like any planner output. With a planner provider configured, the service plans instead, and a question comes back as `needs_input` with a `choose` action. Either way a finished plan is `ready_for_review` with the trigger, steps, effects and pinned operations. Every draft response carries `draft_id`, `revision`, `state`, `next_action` and `summary`. `draft answer`, `draft test` and `draft register` continue the same draft. A call with an old revision is rejected and returns the current draft. Drafts expire after 14 days without changes.
 - `--task <task>` starts a draft from a registered task's current version. Registering it goes through the same edit path, so a schedule-only change keeps the approval.
 - The planner may use only catalog operations and registered sources (`sagitta source add`). Its output is a validated workflow. The service planner gets its invalid output back with the errors, up to three attempts. An agent session gets the problems from `draft submit` and the draft is left unchanged. The draft records service planner calls and tokens.
-- Model providers are configured with `sagitta provider add` (unique name assigned automatically) or `sagitta provider set` (explicit name, replaces that entry). DeepSeek (`--type deepseek`) and Claude (`--type anthropic`) support runtime and planner roles. Codex (`--type codex`) uses the CLI's existing sign-in for runtime model steps only. The first provider runs model steps by default; add and remove then offer the available providers and ask for planner/runtime confirmation in an interactive terminal. Several providers of the same type can coexist; a default role tries them in configuration order on failure, while a step naming a provider does not switch. An API provider plans only when set with `--planner`. Credentials are referenced by `env:NAME`, `keychain:SERVICE`, or SDK lookup; an inline `--key` or prompted token is stored in a separate setting and never serialized into the provider list. `provider add` lists the credential's available models and confirms the default when interactive.
+- Model providers are configured with `sagitta provider add` (unique name assigned automatically) or `sagitta provider set` (explicit name, replaces that entry). DeepSeek (`--type deepseek`) and Claude (`--type anthropic`) support runtime and planner roles. Codex (`--type codex`) uses the CLI's existing sign-in for runtime and for planning through an explicit route. The first provider runs model steps by default; add and remove then offer the available providers and ask for planner/runtime confirmation in an interactive terminal. Several providers of the same type can coexist; a default role tries them in configuration order on failure, while a step naming a provider does not switch. Set `--planner` or save a planner route to enable service-side planning. Credentials are referenced by `env:NAME`, `keychain:SERVICE`, or SDK lookup; an inline `--key` or prompted token is stored in a separate setting and never serialized into the provider list. `provider add` lists the credential's available models and confirms the default when interactive.
 - Tests verify the first workflow from a request: question, answer, review, test run, registration, then scheduled runs with one and then zero model calls. They also verify the agent path (brief, a rejected submit, review, registration) and that the planner is not called by any scheduled run. A scheduled run executes the stored definition, and the runner has no reference to the planner.
 
 Decisions made while implementing:
@@ -127,6 +127,50 @@ Decisions made while implementing:
 
 - Release packaging builds Apple Silicon and Intel archives and a shell installer. The installer registers the per-user service and supports `--with skills,mcp` for agent setup. An isolated smoke test covers installation, upgrade with run history intact, and rollback after a failed service registration. [v0.1.0](https://github.com/tangcent/sagitta/releases/tag/v0.1.0) is the first macOS release.
 - Tool catalog management and the native desktop app remain planned.
+
+## Provider initialization and agent roles
+
+Run `sagitta provider init` to preview first-time setup and add `--apply` to save it.
+Setup discovers signed-in local clients and queries supported model
+catalogs using the user's existing access. The inventory distinguishes sign-in,
+model availability, and structured output support. Claude execution uses the
+Claude API. A Claude Code sign-in is reported in the local client inventory. An
+unavailable catalog does not stand in for an empty model list.
+
+Sagitta starts with a deterministic preference over catalog candidates to pick
+a model for the routing planner. The routing planner receives the inventory and
+returns two ordered lists of provider and model pairs, one for workflow planning
+and one for runtime model steps. Sagitta validates the lists against the
+inventory before saving them. Users can inspect and set the order explicitly.
+If there is no eligible model or a recommendation fails verification, setup
+reports the problem and the existing settings remain usable.
+
+| Role | Responsibility |
+| --- | --- |
+| Model routing planner | Recommends the two model orders at initialization or on request, with reasons informed by available capabilities. |
+| Workflow planner | Turns a user's request into a reviewable workflow, asking for missing details when necessary. |
+| Runtime model step | Executes a specific judgment or transformation with declared input and output. The deterministic runner owns scheduling, tool execution, conditions, and task state. |
+
+Existing providers can retain their credentials and default roles. Explicit
+routes name the provider account and model for each candidate and can cross
+provider types. Requests naming a provider in the workflow retain that choice.
+The runner follows the saved order on retryable provider failures. Each role
+records which provider and model answered, and refuses to switch providers on
+cancellation or a rejected request.
+
+Initial acceptance uses Claude and Codex to verify model discovery, two distinct
+orders, a primary and fallback for each role, and structured output from both.
+The first-time command keeps routing proposals inspectable before applying them
+to an existing installation.
+
+The planning brief projects registered operations and pinned skill resources
+from Core's catalog. Both service and external planners can propose workflow
+and reusable tool changes in a draft. Core validates the same proposal for
+both, keeps new tools private to the draft, and exposes its permissions and
+effects in review. The runner starts from an approved workflow and resolves a
+runtime provider only when a model step is reached. Acceptance covers an
+explicit review request completing without a runtime provider and an ambiguous
+comment reaching the model step with only its declared inputs.
 
 ## First workflow
 

@@ -154,6 +154,38 @@ revision. Every test starts from empty task state and discards it afterward.
 
 `draft create "<change>" --task <task>` starts a change to an existing task the same way. Every draft command takes `--json` and returns `draft_id`, `revision`, `state`, `next_action` and `summary`, so an agent can drive it.
 
+### Initialize model providers
+
+After installing Sagitta, inspect the service's model inventory and preview the
+default model orders:
+
+```sh
+sagitta provider inventory
+sagitta provider init
+sagitta provider init --apply
+sagitta provider routes
+```
+
+The inventory reports local sign-ins and queries the account catalogs for
+configured API providers and a signed-in Codex CLI. The service can also
+discover Claude or DeepSeek API accounts from its environment. Claude Code
+sign-in is shown for discovery. Sagitta calls Claude through its API.
+
+Initialization asks one available model to propose two ordered lists. The
+planner route is used to build workflows, and the runtime route is used for
+model steps. Each target is a provider account and a model ID. Once applied,
+the service tries the next target on a provider availability failure. A
+model step that explicitly names a provider uses that account directly.
+`provider init --apply` saves the proposal shown by the latest preview when
+it is under 30 minutes old and the provider settings have not changed since;
+otherwise it generates a new proposal and saves that.
+
+Use `sagitta --json provider routes` to export the orders, then
+`sagitta provider routes --file routes.json` to set them explicitly. Each
+file contains a `planner` and a `runtime` array of
+`{"provider":"account-name","model":"model-id"}` objects. An omitted or
+empty role uses its existing provider default.
+
 ### Model steps
 
 Model steps run unattended in the service and need a model provider. DeepSeek works through its JSON mode. Credentials normally stay where they are: `keychain:SERVICE` reads a generic password from the login keychain (also when the service runs as a launch agent), and `env:NAME` reads a variable from the service's environment (default `env:DEEPSEEK_API_KEY`). An inline token can be supplied with `--key` or typed into the interactive prompt; it is stored unencrypted in Sagitta's local database, separately from the provider list, and never printed by `provider list`, including `--json`. `provider set` keeps a stored token unless you pass a new `--key`, a `--key-ref` or a different `--type`. `provider add --name` refuses a name that already exists.
@@ -165,9 +197,9 @@ security add-generic-password -s sagitta-deepseek -a sagitta -w
 ./sagitta provider set deepseek --type deepseek --key-ref keychain:sagitta-deepseek
 ```
 
-Several providers of the same type can coexist: repeated `add deepseek` creates `deepseek`, `deepseek-2`, and so on. A default role tries them in configuration order when a call fails (not when the call was cancelled or the request itself was rejected, such as an HTTP 400 or a refusal); steps that name a provider explicitly do not switch. After add or remove, an interactive terminal shows the available providers and asks you to confirm the planner and runtime choices. `provider list` shows the assigned roles.
+Several providers of the same type can coexist: repeated `add deepseek` creates `deepseek`, `deepseek-2`, and so on. Without an explicit route, a default role tries them in configuration order when a call fails (not when the call was cancelled or the request itself was rejected, such as an HTTP 400 or a refusal); steps that name a provider explicitly do not switch. After add or remove, an interactive terminal shows the available providers and asks you to confirm the planner and runtime choices. `provider list` shows the assigned roles.
 
-The default model is `deepseek-flash` with thinking off (`--effort none`); `--effort low|high|max` turns it on. A Claude provider (`--type anthropic`) also works for model steps. Adding `--planner` to a provider makes the service plan drafts itself with that provider instead of handing them to your agent session; `draft create --planner agent|service` chooses per draft. Codex can only serve as runtime.
+The default model is `deepseek-flash` with thinking off (`--effort none`); `--effort low|high|max` turns it on. A Claude provider (`--type anthropic`) also works for model steps. Adding `--planner` to a provider makes the service plan drafts itself with that provider instead of handing them to your agent session; `draft create --planner agent|service` chooses per draft. A configured Codex account can also serve as planner through an explicit route.
 
 `sagitta provider discover` reports Claude Code and Codex sign-in status from
 the service. To use an existing ChatGPT sign-in in the Codex CLI for scheduled
@@ -187,7 +219,7 @@ Sagitta passes step instructions and inputs to Codex, which sends them to the
 model using that sign-in. This requires no Sagitta API key. Each call starts a
 fresh, noninteractive session with user configuration, shell tools, web
 search, MCP servers, and plugins disabled. Service-side workflow planning
-still uses a separately configured API provider.
+can also use an explicit Codex route.
 
 ### Hand-written workflows and a fake model
 

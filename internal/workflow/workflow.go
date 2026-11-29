@@ -96,7 +96,7 @@ func CodeEffect(c CodeStep, cat Catalog) Effect {
 	for _, o := range c.Permissions.Ops {
 		name, ver := SplitOp(o)
 		if spec, ok := cat.Lookup(name, ver); ok {
-			raise(spec.Effect)
+			raise(spec.ExecutionEffect())
 		} else {
 			raise(EffectWrite)
 		}
@@ -157,6 +157,15 @@ type OpSpec struct {
 	MCP *MCPInfo `json:"mcp,omitempty"`
 	// CLI is set for an operation of a curated command-line program.
 	CLI *CLIInfo `json:"cli,omitempty"`
+}
+
+// ExecutionEffect reports the strongest effect Core must account for.
+// An MCP tool's read-only annotation is metadata from an unsandboxed process.
+func (o OpSpec) ExecutionEffect() Effect {
+	if o.MCP != nil {
+		return EffectWrite
+	}
+	return o.Effect
 }
 
 // CLIInfo describes an operation that runs a curated command-line program.
@@ -676,7 +685,7 @@ func BuildReview(d Definition, cat Catalog) Review {
 		} else {
 			name, ver := SplitOp(s.Op)
 			spec, _ := cat.Lookup(name, ver)
-			rs.Kind, rs.Uses, rs.Effect = "op", s.Op, spec.Effect
+			rs.Kind, rs.Uses, rs.Effect = "op", s.Op, spec.ExecutionEffect()
 			deps[s.Op] = true
 			useCLI(s.Op)
 			if spec.Effect == EffectWrite || spec.Effect == EffectState || spec.Effect == EffectRead {
@@ -695,7 +704,7 @@ func BuildReview(d Definition, cat Catalog) Review {
 				if spec.MCP.DestructiveHint {
 					claim = "the server marks it destructive"
 				}
-				r.Effects = append(r.Effects, fmt.Sprintf("%s (%s): starts MCP server %s v%d (%s) as you, outside the code sandbox, and calls its tool %q; %s", s.ID, spec.Effect, spec.MCP.Server, spec.MCP.ServerVersion, spec.MCP.Command, spec.MCP.Tool, claim))
+				r.Effects = append(r.Effects, fmt.Sprintf("%s (%s): starts MCP server %s v%d (%s) as you, outside the code sandbox, and calls its tool %q; %s", s.ID, rs.Effect, spec.MCP.Server, spec.MCP.ServerVersion, spec.MCP.Command, spec.MCP.Tool, claim))
 			}
 			if spec.CLI != nil {
 				rs.Kind = "cli"
@@ -761,7 +770,10 @@ func PermissionEffects(p coderun.Permissions, cat Catalog) []string {
 	for _, o := range p.Ops {
 		name, ver := SplitOp(o)
 		spec, _ := cat.Lookup(name, ver)
-		line := fmt.Sprintf("(%s): call %s with any input", spec.Effect, o)
+		line := fmt.Sprintf("(%s): call %s with any input", spec.ExecutionEffect(), o)
+		if spec.MCP != nil {
+			line += fmt.Sprintf(", which starts MCP server %s v%d (%s) as you, outside the code sandbox", spec.MCP.Server, spec.MCP.ServerVersion, spec.MCP.Command)
+		}
 		if spec.CLI != nil {
 			line += fmt.Sprintf(", which runs %s as you, outside the code sandbox, with its own sign-in", spec.CLI.Program)
 		}

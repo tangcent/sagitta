@@ -57,10 +57,17 @@ type Usage struct {
 	Known        bool  `json:"known"`
 }
 
+// Selection identifies one account and model used by a route.
+type Selection struct {
+	Provider string `json:"provider"`
+	Model    string `json:"model"`
+}
+
 // Response is the provider's raw reply text, expected to be JSON.
 type Response struct {
-	Text  string `json:"text"`
-	Usage Usage  `json:"usage"`
+	Text      string    `json:"text"`
+	Usage     Usage     `json:"usage"`
+	Selection Selection `json:"selection,omitzero"`
 }
 
 // Provider makes model calls.

@@ -80,6 +80,10 @@ func Handler(c *core.Core) http.Handler {
 	mux.HandleFunc("GET /v1/providers", h.listProviders)
 	mux.HandleFunc("POST /v1/providers", h.addProvider)
 	mux.HandleFunc("GET /v1/providers/discover", h.discoverProviderClients)
+	mux.HandleFunc("GET /v1/providers/inventory", h.discoverProviderModels)
+	mux.HandleFunc("GET /v1/providers/routes", h.providerRoutes)
+	mux.HandleFunc("PUT /v1/providers/routes", h.setProviderRoutes)
+	mux.HandleFunc("POST /v1/providers/init", h.initializeProviders)
 	mux.HandleFunc("POST /v1/providers/guidance", h.providerGuidance)
 	mux.HandleFunc("POST /v1/providers/use-codex", h.useCodex)
 	mux.HandleFunc("PUT /v1/providers/roles", h.setProviderRoles)
@@ -332,6 +336,42 @@ type ProviderRolesRequest struct {
 func (h *handler) discoverProviderClients(w http.ResponseWriter, r *http.Request) {
 	clients, err := h.c.DiscoverProviderClients(r.Context())
 	write(w, clients, err)
+}
+
+func (h *handler) discoverProviderModels(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Minute)
+	defer cancel()
+	inventory, err := h.c.DiscoverProviderModels(ctx)
+	write(w, inventory, err)
+}
+
+func (h *handler) providerRoutes(w http.ResponseWriter, _ *http.Request) {
+	ps, err := h.c.Providers()
+	write(w, ps.Routes, err)
+}
+
+func (h *handler) setProviderRoutes(w http.ResponseWriter, r *http.Request) {
+	var routes core.ProviderRoutes
+	if err := decodeInto(r, &routes); err != nil {
+		write(w, nil, err)
+		return
+	}
+	ps, err := h.c.SetProviderRoutes(routes)
+	write(w, ps.Routes, err)
+}
+
+type ProviderInitRequest struct {
+	Apply bool `json:"apply"`
+}
+
+func (h *handler) initializeProviders(w http.ResponseWriter, r *http.Request) {
+	var req ProviderInitRequest
+	if err := decodeInto(r, &req); err != nil {
+		write(w, nil, err)
+		return
+	}
+	result, err := h.c.InitializeProviders(r.Context(), req.Apply)
+	write(w, result, err)
 }
 
 func (h *handler) listProviders(w http.ResponseWriter, r *http.Request) {

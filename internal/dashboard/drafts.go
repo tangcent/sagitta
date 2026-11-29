@@ -15,6 +15,7 @@ import (
 
 	"github.com/tangcent/sagitta/internal/core"
 	"github.com/tangcent/sagitta/internal/runner"
+	"github.com/tangcent/sagitta/internal/tools"
 	"github.com/tangcent/sagitta/internal/workflow"
 	mermaid "github.com/zkrebbekx/go-mermaid"
 )
@@ -272,12 +273,20 @@ func (b *browser) submitDraftForm(w http.ResponseWriter, r *http.Request) {
 		b.renderFormError(w, r, d, form, err)
 		return
 	}
-	updated, err := b.core.SubmitDraft(d.DraftID, revision, def, form.Summary, nil)
+	updated, err := b.submitDraftEdits(d, revision, def, form.Summary)
 	if err != nil {
 		b.renderDraftError(w, r, d, form, err)
 		return
 	}
 	http.Redirect(w, r, draftPath(updated.DraftID), http.StatusSeeOther)
+}
+
+func (b *browser) submitDraftEdits(d core.DraftView, revision int, def workflow.Definition, summary string) (core.DraftView, error) {
+	proposed := make([]tools.Def, 0, len(d.Tools))
+	for _, tool := range d.Tools {
+		proposed = append(proposed, tool.Def)
+	}
+	return b.core.SubmitDraft(d.DraftID, revision, def, summary, proposed)
 }
 
 func (b *browser) answerDraftForm(w http.ResponseWriter, r *http.Request) {
@@ -712,7 +721,7 @@ func (b *browser) editDraftSteps(w http.ResponseWriter, r *http.Request) {
 		b.renderEditedDraft(w, r, http.StatusBadRequest, d, form, &def, sources)
 		return
 	}
-	updated, err := b.core.SubmitDraft(d.DraftID, revision, def, form.Summary, nil)
+	updated, err := b.submitDraftEdits(d, revision, def, form.Summary)
 	if err != nil {
 		form.Error = err.Error()
 		b.renderEditedDraft(w, r, draftStatus(err), d, form, &def, sources)

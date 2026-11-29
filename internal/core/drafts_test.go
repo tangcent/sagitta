@@ -241,6 +241,89 @@ func TestFirstWorkflowFromRequest(t *testing.T) {
 	}
 }
 
+func TestServicePlannerProposesDraftOnlyTool(t *testing.T) {
+	ctx := context.Background()
+	e := newDraftEnv(t)
+	def := workflow.Definition{Name: "normalize-label", Trigger: every5, Steps: []workflow.Step{{ID: "normalize", Op: "text.normalize_label"}}}
+	tool := tools.Def{
+		Name: "text.normalize_label", Description: "Normalize a label.",
+		Source:       "function main(input) { return {label: 'review'}; }",
+		OutputSchema: raw(`{"type":"object","properties":{"label":{"type":"string"}}}`),
+	}
+	wf, _ := json.Marshal(def)
+	proposed, _ := json.Marshal([]tools.Def{tool})
+	reply, _ := json.Marshal(map[string]any{
+		"status": "ready", "summary": "Normalize the label every five minutes.", "question": "", "options": []string{},
+		"workflow_json": string(wf), "tools_json": string(proposed),
+	})
+	e.planner.Replies = []string{
+		plannerReply(t, "ready", "Missing the proposed tool.", "", &def),
+		string(reply),
+		string(reply),
+	}
+	draft, err := e.c.CreateDraft(ctx, "normalize the label", "", core.PlanByService)
+	if err != nil || draft.State != store.DraftReadyForReview || len(draft.Tools) != 1 || draft.Definition.Steps[0].Op != "text.normalize_label@1" {
+		t.Fatalf("draft: %+v, %v", draft, err)
+	}
+	var retry planner.Input
+	if err := json.Unmarshal(e.planner.Requests[1].Input, &retry); err != nil || len(retry.Errors) == 0 || !strings.Contains(retry.Errors[0], "text.normalize_label") {
+		t.Fatalf("invalid proposal feedback: %+v, %v", retry.Errors, err)
+	}
+	if published, err := e.c.ListTools(); err != nil || len(published) != 0 {
+		t.Fatalf("planner published a tool before approval: %+v, %v", published, err)
+	}
+
+	draft, err = e.c.AnswerDraft(ctx, draft.DraftID, draft.Revision, "Keep the same operation.")
+	if err != nil || len(draft.Tools) != 1 {
+		t.Fatalf("revised draft: %+v, %v", draft, err)
+	}
+	var revision planner.Input
+	if err := json.Unmarshal(e.planner.Requests[2].Input, &revision); err != nil || len(revision.CurrentTools) != 1 || revision.CurrentTools[0].Name != tool.Name {
+		t.Fatalf("draft tool missing from revision: %+v, %v", revision.CurrentTools, err)
+	}
+	_, registered, err := e.c.RegisterDraft(draft.DraftID, draft.Revision)
+	if err != nil || registered == nil {
+		t.Fatalf("register: %+v, %v", registered, err)
+	}
+	published, err := e.c.GetTool(tool.Name)
+	if err != nil || published.ApprovedBy != "draft:"+draft.DraftID {
+		t.Fatalf("published tool: %+v, %v", published, err)
+	}
+}
+
+func TestApprovedWorkflowNeedsRuntimeOnlyWhenModelStepIsReached(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "sagitta.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	clock := &clock{t: t0}
+	c := core.New(core.Config{Store: st, Ops: ops.Builtin(), Now: clock.Now})
+	e := &env{t: t, dir: dir, clock: clock, st: st, c: c}
+	t.Cleanup(c.Wait)
+	def, fixture := testutil.ReviewRequests(t, dir)
+	draft := agentDraft(t, e, "log review requests", "", def)
+	_, registered, err := c.RegisterDraft(draft.DraftID, draft.Revision)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixture.Set(t, testutil.Explicit("r1"))
+	clock.Set(time.Date(2026, 11, 27, 10, 5, 1, 0, time.UTC))
+	e.tick()
+	fixture.Set(t, testutil.Explicit("r1"), testutil.Ambiguous("c1"))
+	clock.Set(time.Date(2026, 11, 27, 10, 10, 1, 0, time.UTC))
+	e.tick()
+
+	runs := e.runs(registered.Task.ID)
+	if len(runs) != 2 || runs[0].Status != runner.StatusSucceeded || runs[0].ModelCalls != 0 || len(runs[0].Outputs) != 1 {
+		t.Fatalf("deterministic path without a runtime provider: %+v", runs)
+	}
+	if runs[1].Status != runner.StatusFailed || !strings.Contains(runs[1].Error, "step summarize:") || !strings.Contains(runs[1].Error, "no model provider is configured") {
+		t.Fatalf("model step without a runtime provider: %+v", runs[1])
+	}
+}
+
 func TestEditDraftKeepsApprovalForScheduleChange(t *testing.T) {
 	e := newDraftEnv(t)
 	ctx := context.Background()

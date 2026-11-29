@@ -45,6 +45,7 @@ type StepRecord struct {
 	FinishedAt   time.Time       `json:"finished_at,omitempty"`
 	Error        string          `json:"error,omitempty"`
 	ModelCalls   int             `json:"model_calls"`
+	ModelUsed    model.Selection `json:"model_used,omitzero"`
 	InputTokens  *int64          `json:"input_tokens,omitempty"`
 	OutputTokens *int64          `json:"output_tokens,omitempty"`
 	UsageKnown   bool            `json:"usage_known"`
@@ -125,7 +126,7 @@ func (r *Runner) Run(ctx context.Context, def workflow.Definition, state map[str
 			rec.Uses = step.Op
 			name, ver := workflow.SplitOp(step.Op)
 			if op, ok := r.Ops.Get(name, ver); ok {
-				rec.Effect = op.Effect
+				rec.Effect = op.ExecutionEffect()
 			}
 		}
 
@@ -219,7 +220,7 @@ func (r *Runner) runOp(ctx context.Context, step workflow.Step, in map[string]an
 		return nil, fmt.Errorf("operation %s is not installed (this version pins it)", step.Op)
 	}
 	attempts := 1
-	if op.SafeToRepeat {
+	if op.SafeToRepeat && (op.Tool == nil || op.ExecutionEffect() != workflow.EffectWrite) {
 		attempts = 3
 	}
 	var err error
@@ -307,6 +308,7 @@ func (r *Runner) runModel(ctx context.Context, step workflow.Step, in map[string
 			verr = fmt.Errorf("reply is not valid JSON: %v", verr)
 		}
 		if verr == nil {
+			rec.ModelUsed = resp.Selection
 			return v.(map[string]any), nil
 		}
 		if attempt == 2 {

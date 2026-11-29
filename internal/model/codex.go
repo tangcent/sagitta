@@ -85,9 +85,18 @@ func (c *Codex) Complete(ctx context.Context, req Request) (Response, error) {
 		if ctx.Err() != nil {
 			return Response{}, ctx.Err()
 		}
+		if events.Len() > 0 {
+			if _, eventErr := events.response(); eventErr != nil {
+				return Response{}, eventErr
+			}
+		}
 		return Response{}, fmt.Errorf("Codex exec failed: %w; verify the CLI is current and signed in", err)
 	}
-	return events.response()
+	resp, err := events.response()
+	if err == nil {
+		resp.Selection = Selection{Provider: c.name, Model: c.model}
+	}
+	return resp, err
 }
 
 type codexEvents struct {
@@ -103,11 +112,15 @@ func (b *codexEvents) Write(data []byte) (int, error) {
 
 func (b *codexEvents) response() (Response, error) {
 	var resp Response
-	var text string
+	var text, failure string
 	var completed bool
 	for _, line := range bytes.Split(b.Bytes(), []byte{'\n'}) {
 		var event struct {
-			Type string `json:"type"`
+			Type    string `json:"type"`
+			Message string `json:"message"`
+			Error   struct {
+				Message string `json:"message"`
+			} `json:"error"`
 			Item struct {
 				Type string `json:"type"`
 				Text string `json:"text"`
@@ -134,7 +147,14 @@ func (b *codexEvents) response() (Response, error) {
 				return Response{}, errors.New("Codex attempted to use a tool during a model step")
 			}
 		}
-		if event.Type == "turn.completed" {
+		switch event.Type {
+		case "error":
+			failure = event.Message
+		case "turn.failed":
+			if event.Error.Message != "" {
+				failure = event.Error.Message
+			}
+		case "turn.completed":
 			completed = true
 			if u := event.Usage; u != nil && u.Input != nil && u.Output != nil {
 				resp.Usage = Usage{InputTokens: *u.Input, OutputTokens: *u.Output, Known: true}
@@ -144,9 +164,35 @@ func (b *codexEvents) response() (Response, error) {
 	var envelope struct {
 		JSON string `json:"json"`
 	}
+	if !completed && failure != "" {
+		return Response{}, codexTurnFailure(failure)
+	}
 	if !completed || json.Unmarshal([]byte(text), &envelope) != nil || envelope.JSON == "" {
 		return Response{}, errors.New("Codex did not return a completed structured reply")
 	}
 	resp.Text = envelope.JSON
 	return resp, nil
+}
+
+// The exec stream supplies a message for a failed turn. Keep the message
+// out of diagnostics. Only a failure every account would repeat, such as an
+// oversized or policy-blocked request, stops failover; malformed replies and
+// unrecognized failures may succeed on another account or model.
+func codexTurnFailure(message string) error {
+	message = strings.ToLower(message)
+	for _, marker := range []string{"context window", "context length", "content policy", "request was rejected"} {
+		if strings.Contains(message, marker) {
+			return rejected(errors.New("Codex could not complete the model request"))
+		}
+	}
+	for _, marker := range []string{
+		"usage limit", "rate limit", "too many requests", "status 429", "status 401",
+		"status 500", "status 502", "status 503", "status 504", "model is not available",
+		"service unavailable", "connection refused", "connection reset", "stream disconnected",
+	} {
+		if strings.Contains(message, marker) {
+			return errors.New("Codex is temporarily unavailable; check account limits and service status")
+		}
+	}
+	return errors.New("Codex could not complete the model request")
 }

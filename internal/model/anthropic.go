@@ -145,7 +145,7 @@ func (a *Anthropic) Complete(ctx context.Context, req Request) (Response, error)
 			text.WriteString(b.Text)
 		}
 	}
-	return Response{Text: text.String(), Usage: usage}, nil
+	return Response{Text: text.String(), Usage: usage, Selection: Selection{Provider: a.name, Model: string(resp.Model)}}, nil
 }
 
 // APISchema converts a Sagitta output schema into the form structured
@@ -190,4 +190,23 @@ func adaptSchema(m map[string]any) {
 	if items, ok := m["items"].(map[string]any); ok {
 		adaptSchema(items)
 	}
+}
+
+// Models lists the active models accessible to this Claude API account.
+func (a *Anthropic) Models(ctx context.Context) ([]CatalogModel, error) {
+	pager := a.client.Beta.Models.ListAutoPaging(ctx, anthropic.BetaModelListParams{
+		Limit:     anthropic.Int(100),
+		Lifecycle: []string{"active"},
+	})
+	models := []CatalogModel{}
+	for pager.Next() {
+		m := pager.Current()
+		models = append(models, CatalogModel{
+			ID: m.ID, Title: m.DisplayName, StructuredOutput: m.Capabilities.StructuredOutputs.Supported,
+		})
+	}
+	if err := pager.Err(); err != nil {
+		return nil, errors.New("Claude API model catalog could not be read; verify the credential and API access")
+	}
+	return models, nil
 }
