@@ -15,6 +15,28 @@ import (
 // ErrCredentials identifies a missing credential or a rejected API login.
 var ErrCredentials = errors.New("model credentials need attention")
 
+// ErrRequestRejected marks a failure caused by the request itself (a 4xx
+// other than auth or rate limiting, a refusal, a reply cut off by the token
+// limit or a content filter). Another account of the same provider would
+// fail the same way, so failover does not retry it.
+var ErrRequestRejected = errors.New("the model request was rejected")
+
+type rejectedError struct{ err error }
+
+func (e rejectedError) Error() string        { return e.err.Error() }
+func (e rejectedError) Unwrap() error        { return e.err }
+func (e rejectedError) Is(target error) bool { return target == ErrRequestRejected }
+
+// rejected wraps err so errors.Is(err, ErrRequestRejected) reports true
+// without changing its message.
+func rejected(err error) error { return rejectedError{err} }
+
+// rejectedStatus reports whether an HTTP status means the request itself
+// was refused rather than the account, quota or service.
+func rejectedStatus(code int) bool {
+	return code >= 400 && code < 500 && code != 401 && code != 403 && code != 408 && code != 429
+}
+
 // Request is one model call.
 type Request struct {
 	Instructions string          `json:"instructions"`

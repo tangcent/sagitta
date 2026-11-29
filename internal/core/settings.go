@@ -13,12 +13,15 @@ import (
 )
 
 const (
-	settingProviders = "providers"
-	settingSources   = "sources"
+	settingProviders      = "providers"
+	settingProviderTokens = "provider_tokens"
+	settingSources        = "sources"
 )
 
-// ProviderConfig is one configured model provider. It holds a reference to
-// the credential, never the credential itself.
+// ProviderConfig is one configured model provider. It normally holds a
+// reference to the credential. Token carries an explicitly supplied inline
+// credential for the current write only; it is stored separately and never
+// serialized into the provider list.
 type ProviderConfig struct {
 	Name      string `json:"name"`
 	Type      string `json:"type"` // "anthropic", "deepseek", or "codex"
@@ -27,6 +30,10 @@ type ProviderConfig struct {
 	APIKeyRef string `json:"api_key_ref,omitempty"`
 	BaseURL   string `json:"base_url,omitempty"`
 	CLIPath   string `json:"cli_path,omitempty"`
+	Token     string `json:"-"`
+	// InlineCredential reports whether a token is stored for this provider.
+	// It is derived on read, returned to clients, and cleared before writes.
+	InlineCredential bool `json:"inline_credential,omitempty"`
 }
 
 // ProviderSettings lists providers and says which one plans tasks and which
@@ -68,7 +75,58 @@ func (c *Core) Providers() (ProviderSettings, error) {
 	if ps.Providers == nil {
 		ps.Providers = []ProviderConfig{}
 	}
+	if tokens, err := c.providerTokens(); err == nil {
+		for i := range ps.Providers {
+			ps.Providers[i].InlineCredential = tokens[ps.Providers[i].Name] != ""
+		}
+	}
 	return ps, nil
+}
+
+// providerTokens returns inline credentials by provider name. They live in
+// their own setting so listing or exporting providers never reveals them.
+func (c *Core) providerTokens() (map[string]string, error) {
+	var tokens map[string]string
+	if _, err := c.cfg.Store.GetSetting(settingProviderTokens, &tokens); err != nil {
+		return nil, err
+	}
+	if tokens == nil {
+		tokens = map[string]string{}
+	}
+	return tokens, nil
+}
+
+// nextProviderName gives a new provider of the same type a unique name, so
+// several deepseek accounts can coexist without changing the keys used by
+// workflow steps and the service API.
+func nextProviderName(ps ProviderSettings, providerType string) string {
+	if providerType == "" {
+		providerType = "anthropic"
+	}
+	used := map[string]bool{}
+	for _, p := range ps.Providers {
+		used[p.Name] = true
+	}
+	if !used[providerType] {
+		return providerType
+	}
+	base := providerType
+	for n := 2; ; n++ {
+		suffix := fmt.Sprintf("-%d", n)
+		if len(base)+len(suffix) > 32 {
+			base = base[:32-len(suffix)]
+		}
+		candidate := base + suffix
+		if !used[candidate] {
+			return candidate
+		}
+	}
+}
+
+func clearInlineCredentials(ps *ProviderSettings) {
+	for i := range ps.Providers {
+		ps.Providers[i].InlineCredential = false
+	}
 }
 
 // SetProvider adds or replaces a provider. asPlanner and asRuntime make it
@@ -81,15 +139,58 @@ func (c *Core) SetProvider(p ProviderConfig, asPlanner, asRuntime bool) (Provide
 	return c.setProvider(p, asPlanner, asRuntime)
 }
 
+// AddProvider adds a new provider. An empty name gets a unique one based on
+// the type; an explicit name that already exists is rejected, so adding a
+// second account never overwrites the first. SetProvider replaces.
+func (c *Core) AddProvider(p ProviderConfig, asPlanner, asRuntime bool) (ProviderSettings, error) {
+	c.providerSettingsMu.Lock()
+	defer c.providerSettingsMu.Unlock()
+	if p.Name != "" {
+		ps, err := c.Providers()
+		if err != nil {
+			return ps, err
+		}
+		for _, existing := range ps.Providers {
+			if existing.Name == p.Name {
+				return ProviderSettings{}, errf(CodeConflict, "provider %q already exists; use `sagitta provider set %s` to replace it", p.Name, p.Name)
+			}
+		}
+	}
+	return c.setProvider(p, asPlanner, asRuntime)
+}
+
 func (c *Core) setProvider(p ProviderConfig, asPlanner, asRuntime bool) (ProviderSettings, error) {
-	if !namePattern.MatchString(p.Name) {
-		return ProviderSettings{}, errf(CodeInvalid, "provider name must match %s", namePattern)
+	ps, err := c.Providers()
+	if err != nil {
+		return ps, err
+	}
+	tokens, err := c.providerTokens()
+	if err != nil {
+		return ps, err
 	}
 	if p.Type == "" {
 		p.Type = "anthropic"
 	}
+	if p.Name == "" {
+		p.Name = nextProviderName(ps, p.Type)
+	}
+	if !namePattern.MatchString(p.Name) {
+		return ProviderSettings{}, errf(CodeInvalid, "provider name must match %s", namePattern)
+	}
+	// Replacing a provider keeps its inline token unless the new settings
+	// name a different credential (a token or key-ref) or change its type.
+	if p.Token == "" && p.APIKeyRef == "" && p.Type != "codex" && tokens[p.Name] != "" {
+		for _, existing := range ps.Providers {
+			if existing.Name == p.Name && existing.Type == p.Type {
+				p.Token = tokens[p.Name]
+			}
+		}
+	}
 	if p.CLIPath != "" && p.Type != "codex" {
 		return ProviderSettings{}, errf(CodeInvalid, "cli_path is only supported by codex")
+	}
+	if p.Token != "" && p.APIKeyRef != "" {
+		return ProviderSettings{}, errf(CodeInvalid, "use either token or key-ref, not both")
 	}
 	switch p.Type {
 	case "anthropic":
@@ -106,12 +207,12 @@ func (c *Core) setProvider(p ProviderConfig, asPlanner, asRuntime bool) (Provide
 		if p.Model == "" {
 			p.Model = model.DefaultDeepSeekModel
 		}
-		if p.APIKeyRef == "" {
+		if p.APIKeyRef == "" && p.Token == "" {
 			p.APIKeyRef = model.DefaultDeepSeekKeyRef
 		}
 	case "codex":
-		if p.APIKeyRef != "" || p.BaseURL != "" || p.Effort != "" {
-			return ProviderSettings{}, errf(CodeInvalid, "codex uses the CLI sign-in and does not accept key-ref, base-url, or effort")
+		if p.APIKeyRef != "" || p.Token != "" || p.BaseURL != "" || p.Effort != "" {
+			return ProviderSettings{}, errf(CodeInvalid, "codex uses the CLI sign-in and does not accept token, key-ref, base-url, or effort")
 		}
 		if p.CLIPath != "" && !filepath.IsAbs(p.CLIPath) {
 			return ProviderSettings{}, errf(CodeInvalid, "codex cli_path must be absolute")
@@ -123,10 +224,6 @@ func (c *Core) setProvider(p ProviderConfig, asPlanner, asRuntime bool) (Provide
 		if _, _, err := splitRef(p.APIKeyRef); err != nil {
 			return ProviderSettings{}, errf(CodeInvalid, "%v", err)
 		}
-	}
-	ps, err := c.Providers()
-	if err != nil {
-		return ps, err
 	}
 	if p.Type == "codex" && (asPlanner || ps.Planner == p.Name) {
 		return ProviderSettings{}, errf(CodeInvalid, "codex supports scheduled model steps only; use a different provider for service planning")
@@ -146,6 +243,15 @@ func (c *Core) setProvider(p ProviderConfig, asPlanner, asRuntime bool) (Provide
 	if asRuntime || ps.Runtime == "" {
 		ps.Runtime = p.Name
 	}
+	if p.Token != "" {
+		tokens[p.Name] = p.Token
+	} else {
+		delete(tokens, p.Name)
+	}
+	if err := c.cfg.Store.PutSetting(settingProviderTokens, tokens, c.now()); err != nil {
+		return ps, err
+	}
+	clearInlineCredentials(&ps)
 	if err := c.cfg.Store.PutSetting(settingProviders, ps, c.now()); err != nil {
 		return ps, err
 	}
@@ -154,7 +260,7 @@ func (c *Core) setProvider(p ProviderConfig, asPlanner, asRuntime bool) (Provide
 	delete(c.providerUI.authFailures, p.Name)
 	c.providerUI.lastHint = ProviderGuidance{}
 	c.pmu.Unlock()
-	return ps, nil
+	return c.Providers()
 }
 
 // RemoveProvider deletes a provider and clears the roles it held.
@@ -184,6 +290,15 @@ func (c *Core) RemoveProvider(name string) (ProviderSettings, error) {
 	if ps.Runtime == name {
 		ps.Runtime = ""
 	}
+	tokens, err := c.providerTokens()
+	if err != nil {
+		return ps, err
+	}
+	delete(tokens, name)
+	if err := c.cfg.Store.PutSetting(settingProviderTokens, tokens, c.now()); err != nil {
+		return ps, err
+	}
+	clearInlineCredentials(&ps)
 	if err := c.cfg.Store.PutSetting(settingProviders, ps, c.now()); err != nil {
 		return ps, err
 	}
@@ -192,7 +307,46 @@ func (c *Core) RemoveProvider(name string) (ProviderSettings, error) {
 	delete(c.providerUI.authFailures, name)
 	c.providerUI.lastHint = ProviderGuidance{}
 	c.pmu.Unlock()
-	return ps, nil
+	return c.Providers()
+}
+
+// SetProviderRoles updates the planner and runtime defaults together. Empty
+// names clear a role. Both names must refer to configured providers, and a
+// codex provider can only serve as runtime.
+func (c *Core) SetProviderRoles(planner, runtime string) (ProviderSettings, error) {
+	c.providerSettingsMu.Lock()
+	defer c.providerSettingsMu.Unlock()
+	ps, err := c.Providers()
+	if err != nil {
+		return ps, err
+	}
+	byName := map[string]ProviderConfig{}
+	for _, p := range ps.Providers {
+		byName[p.Name] = p
+	}
+	if planner != "" {
+		p, ok := byName[planner]
+		if !ok {
+			return ps, errf(CodeNotFound, "provider %q not found", planner)
+		}
+		if p.Type == "codex" {
+			return ps, errf(CodeInvalid, "codex supports scheduled model steps only; use a different provider for service planning")
+		}
+	}
+	if runtime != "" {
+		if _, ok := byName[runtime]; !ok {
+			return ps, errf(CodeNotFound, "provider %q not found", runtime)
+		}
+	}
+	ps.Planner, ps.Runtime = planner, runtime
+	clearInlineCredentials(&ps)
+	if err := c.cfg.Store.PutSetting(settingProviders, ps, c.now()); err != nil {
+		return ps, err
+	}
+	c.pmu.Lock()
+	c.providerUI.lastHint = ProviderGuidance{}
+	c.pmu.Unlock()
+	return c.Providers()
 }
 
 func splitRef(ref string) (string, string, error) {
@@ -218,6 +372,10 @@ func (c *Core) provider(name string) (model.Provider, error) {
 	if err != nil {
 		return nil, err
 	}
+	tokens, err := c.providerTokens()
+	if err != nil {
+		return nil, err
+	}
 	for _, pc := range ps.Providers {
 		if pc.Name != name {
 			continue
@@ -233,9 +391,9 @@ func (c *Core) provider(name string) (model.Provider, error) {
 		case "codex":
 			p = model.NewCodex(pc.Name, pc.CLIPath, pc.Model, c.cfg.CLIDirs)
 		case "deepseek":
-			p, err = model.NewDeepSeek(pc.Name, model.DeepSeekConfig{Model: pc.Model, Effort: pc.Effort, APIKeyRef: pc.APIKeyRef, BaseURL: pc.BaseURL})
+			p, err = model.NewDeepSeek(pc.Name, model.DeepSeekConfig{Model: pc.Model, Effort: pc.Effort, APIKeyRef: pc.APIKeyRef, APIKey: tokens[pc.Name], BaseURL: pc.BaseURL})
 		default:
-			p, err = model.NewAnthropic(pc.Name, model.AnthropicConfig{Model: pc.Model, Effort: pc.Effort, APIKeyRef: pc.APIKeyRef, BaseURL: pc.BaseURL})
+			p, err = model.NewAnthropic(pc.Name, model.AnthropicConfig{Model: pc.Model, Effort: pc.Effort, APIKeyRef: pc.APIKeyRef, APIKey: tokens[pc.Name], BaseURL: pc.BaseURL})
 		}
 		if err != nil {
 			if errors.Is(err, model.ErrCredentials) {
@@ -266,9 +424,9 @@ func (c *Core) runtimeRouter() model.Provider {
 				return nil, err
 			}
 			if ps.Runtime == "" {
-				return nil, errors.New("no model provider is configured; run `sagitta provider discover` and `sagitta provider set`")
+				return nil, errors.New("no model provider is configured; run `sagitta provider discover` and `sagitta provider add`")
 			}
-			name = ps.Runtime
+			return c.failoverFor("runtime", ps.Runtime)
 		}
 		return c.provider(name)
 	}}
@@ -291,9 +449,9 @@ func (c *Core) plannerProvider() (model.Provider, error) {
 		return nil, err
 	}
 	if ps.Planner == "" {
-		return nil, errf(CodeInvalid, "no planner model provider is configured; add one with `sagitta provider set <name>`")
+		return nil, errf(CodeInvalid, "no planner model provider is configured; add one with `sagitta provider add <type> --planner`")
 	}
-	return c.provider(ps.Planner)
+	return c.failoverFor("planner", ps.Planner)
 }
 
 // Sources returns the registered sources.

@@ -26,6 +26,6 @@ func providerDiscoverCmd(g globals, args []string) error {
 			fmt.Fprintf(tw, "%s	%s	%s	%s\n", c.Title, c.Status, c.UnattendedRuntime, c.Path)
 		}
 		tw.Flush()
-		fmt.Fprintln(w, "Checked from the Sagitta service. Configure scheduled model steps with sagitta provider set.")
+		fmt.Fprintln(w, "Checked from the Sagitta service. Configure scheduled model steps with sagitta provider add.")
 	})
 }
