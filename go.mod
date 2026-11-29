@@ -6,6 +6,7 @@ require (
 	github.com/anthropics/anthropic-sdk-go/v2 v2.15.0
 	github.com/dop251/goja v0.0.0-20261031103838-cf2ff0ec0b31
 	github.com/mattn/go-isatty v0.0.24
+	github.com/zkrebbekx/go-mermaid v0.1.6
 	modernc.org/sqlite v1.62.0
 )
 
