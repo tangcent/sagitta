@@ -6,7 +6,8 @@ Sagitta is a local-first automation project for turning natural-language request
 plan, review, and schedule workflows.
 The optional local dashboard shows approved versions, run history, and step
 results. It can pause and resume schedules, run approved workflows, and cancel
-active runs.
+active runs. Workflows can also be created and edited there through the same
+review and approval path as the CLI.
 
 Workflows support sandboxed JavaScript, versioned tools, registered MCP servers,
 selected GitHub CLI operations, and stored skill resources. Scheduled model
@@ -73,7 +74,7 @@ For example, ask Sagitta to check your GitHub PRs every hour and notify you in L
 | Entry point | How it reaches the core |
 | --- | --- |
 | Desktop app | Planned. |
-| Web dashboard | After `sagitta install web`, the background service serves the local task and run dashboard. Reopen it with `sagitta web open`. |
+| Web dashboard | After `sagitta install web`, the background service serves the local task, run, and workflow editor dashboard. Reopen it with `sagitta web open`. |
 | CLI | The CLI calls Sagitta Core and can be used without the desktop app. |
 | Agent skill | An agent follows the Sagitta skill and calls the CLI. |
 | MCP server | An agent calls a Sagitta MCP tool, which invokes the CLI. |
@@ -87,9 +88,19 @@ approved workflow versions, and the last 50 runs per view, with step results and
 model usage. It listens only at `http://127.0.0.1:47659`. Browser sessions end
 when the service stops or you run `sagitta uninstall web`.
 
-From a task page, pause or resume its schedule or run the approved workflow
-now. From an active run page, request cancellation and refresh to see the
-result. Create or edit workflows through the CLI or an agent.
+From a task page, pause or resume its schedule, run the approved workflow now,
+or edit its definition. From an active run page, request cancellation and
+refresh to see the result. The Drafts page lists in-progress edits. Describe a
+task in plain words and the configured planner writes the workflow. Each draft
+shows the steps as a diagram with arrows for output references and conditions;
+select a node to jump to its step editor, where you can change IDs, inputs and
+conditions, and add, remove or reorder steps. Adding or moving rows only changes
+the form until you choose Save steps. The raw workflow JSON is available under
+Edit workflow JSON. The page then shows the review, tests from empty state, and
+registers the version you reviewed. If the planner asks a question, answer it in
+the browser and planning continues. Writing a test that can reach outside
+Sagitta needs an explicit confirmation. Workflows can also be created and edited
+through the CLI or an agent.
 
 ## Tasks and tools
 

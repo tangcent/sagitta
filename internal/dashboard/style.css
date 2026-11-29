@@ -67,3 +67,25 @@ pre { margin: .65rem 0 0; padding: .8rem; border-radius: .35rem; background: var
 .sign-in { max-width: 32rem; }
 .sr-only, .skip:not(:focus) { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; white-space: nowrap; }
 .skip:focus { display: block; padding: .5rem 1rem; }
+.button-link { display: inline-flex; align-items: center; padding: .45rem .8rem; border: 1px solid var(--line); border-radius: .4rem; background: var(--surface); color: var(--text); font-weight: 650; text-decoration: none; }
+.button-link:hover { border-color: currentColor; }
+.button-link.primary { color: var(--accent); background: var(--accent-fill); }
+.editor { display: grid; gap: 1rem; max-width: 52rem; }
+.field label { display: block; font-weight: 650; }
+.field select { margin-top: .3rem; padding: .45rem .6rem; border: 1px solid var(--line); border-radius: .35rem; background: var(--page); color: var(--text); font: inherit; }
+.field input, .field textarea { width: 100%; margin-top: .3rem; padding: .5rem .65rem; border: 1px solid var(--line); border-radius: .35rem; background: var(--page); color: var(--text); font: inherit; }
+.field textarea { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: .9rem; line-height: 1.45; resize: vertical; }
+.field p { margin: .3rem 0 0; font-size: .85rem; }
+.graph { overflow-x: auto; }
+.graph svg { display: block; max-width: 100%; height: auto; }
+@media (prefers-color-scheme: dark) {
+  .graph svg { filter: invert(1) hue-rotate(180deg); }
+}
+.steps { display: grid; gap: 1rem; }
+.step-editor { margin-bottom: 0; }
+.input-row { display: grid; grid-template-columns: minmax(8rem, 1fr) minmax(12rem, 2fr) auto; gap: .6rem; align-items: end; }
+.input-row label { font-size: .85rem; font-weight: 650; }
+.input-row button { align-self: end; }
+@media (max-width: 48rem) {
+  .input-row { grid-template-columns: 1fr; }
+}

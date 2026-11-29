@@ -15,6 +15,7 @@
       {{if ne .Name "signin"}}
         <nav aria-label="Dashboard">
           <a href="/" {{if or (eq .Name "tasks") (eq .Name "task")}}aria-current="page"{{end}}>Tasks</a>
+          <a href="/drafts" {{if or (eq .Name "drafts") (eq .Name "draft-form") (eq .Name "draft")}}aria-current="page"{{end}}>Drafts</a>
           <a href="/runs" {{if or (eq .Name "run") (eq .Name "runs")}}aria-current="page"{{end}}>Runs</a>
         </nav>
       {{end}}
@@ -23,6 +24,9 @@
   <main id="main">
     {{if eq .Name "tasks"}}{{template "tasks" .Data}}
     {{else if eq .Name "task"}}{{template "task" .Data}}
+    {{else if eq .Name "drafts"}}{{template "drafts" .Data}}
+    {{else if eq .Name "draft-form"}}{{template "draft-form" .Data}}
+    {{else if eq .Name "draft"}}{{template "draft" .Data}}
     {{else if eq .Name "runs"}}{{template "history" .Data}}
     {{else if eq .Name "run"}}{{template "run" .Data}}
     {{else if eq .Name "signin"}}
@@ -46,7 +50,7 @@
 {{end}}
 
 {{define "tasks"}}
-<h1>Tasks</h1>
+<div class="heading"><h1>Tasks</h1><a class="button-link" href="/drafts/new">New workflow</a></div>
 {{if .}}
 <div class="table-wrap">
   <table>
@@ -85,6 +89,7 @@
   <form method="post" action="/tasks/{{.Task.ID}}/run">
     <button class="primary" aria-describedby="run-now-note">Run approved workflow now</button>
   </form>
+  <a class="button-link" href="/tasks/{{.Task.ID}}/edit">Edit workflow</a>
   {{if eq .Task.Trigger.Type "cron"}}
     {{if eq .Task.Status "active"}}
     <form method="post" action="/tasks/{{.Task.ID}}/pause"><button>Pause schedule</button></form>
@@ -164,4 +169,223 @@
 </article>
 {{else}}<p class="panel empty">No steps recorded for this run.</p>{{end}}
 {{if .Outputs}}<details class="panel"><summary>Run output</summary><pre>{{json .Outputs}}</pre></details>{{end}}
+{{end}}
+
+{{define "drafts"}}
+<div class="heading"><h1>Drafts</h1><a class="button-link primary" href="/drafts/new">New workflow</a></div>
+{{if .}}
+<div class="table-wrap">
+  <table>
+    <caption class="sr-only">Workflow drafts</caption>
+    <thead><tr><th scope="col">Draft</th><th scope="col">State</th><th scope="col">Revision</th><th scope="col">Updated</th></tr></thead>
+    <tbody>
+    {{range .}}
+      <tr>
+        <th scope="row"><a href="/drafts/{{.DraftID}}">{{if .Summary}}{{.Summary}}{{else}}{{.Request}}{{end}}</a></th>
+        <td><span class="status {{.State}}">{{label .State}}</span></td>
+        <td>v{{.Revision}}</td>
+        <td>{{clock .UpdatedAt}}</td>
+      </tr>
+    {{end}}
+    </tbody>
+  </table>
+</div>
+{{else}}
+<p class="panel empty">No drafts yet. Start one from the <a href="/">task list</a>.</p>
+{{end}}
+{{end}}
+
+{{define "workflow-form"}}
+<form class="panel editor" method="post" action="{{.Action}}">
+  <input type="hidden" name="revision" value="{{.Revision}}">
+  <div class="field">
+    <label for="request-{{.DraftID}}">Request</label>
+    <input id="request-{{.DraftID}}" name="request" value="{{.Request}}" {{if .RequestReadOnly}}readonly{{end}} required>
+    <p class="muted">What this task should do. A change to an existing task starts from its approved version.</p>
+  </div>
+  <div class="field">
+    <label for="workflow-{{.DraftID}}">Workflow JSON</label>
+    <textarea id="workflow-{{.DraftID}}" name="workflow" rows="20" spellcheck="false" required>{{.Workflow}}</textarea>
+    <p class="muted">Steps and permissions are checked when you save. The approved version covers exactly this JSON.</p>
+  </div>
+  <div class="field">
+    <label for="summary-{{.DraftID}}">Summary</label>
+    <input id="summary-{{.DraftID}}" name="summary" value="{{.Summary}}" required>
+    <p class="muted">Two or three plain sentences for the person approving this version.</p>
+  </div>
+  <div class="actions"><button class="primary" type="submit">Save and review</button></div>
+</form>
+{{end}}
+
+{{define "draft-form"}}
+<a class="back" href="{{if .Back}}{{.Back}}{{else}}/drafts{{end}}">Back</a>
+<h1>{{.Title}}</h1>
+{{if .Error}}<p class="notice">{{.Error}}</p>{{end}}
+<h2>Describe the task in plain words</h2>
+<form class="panel editor" method="post" action="{{.PlanAction}}">
+  <div class="field">
+    <label for="plan-request">What should this task do?</label>
+    <textarea id="plan-request" name="request" rows="8" spellcheck="false" required>{{.Request}}</textarea>
+    <p class="muted">Sagitta's planner writes the workflow. You review, test, and approve what it proposes.</p>
+  </div>
+  <div class="actions"><button class="primary" type="submit">Plan workflow</button></div>
+</form>
+<details class="panel">
+  <summary>Edit workflow JSON</summary>
+  {{template "workflow-form" .}}
+</details>
+{{end}}
+
+{{define "draft"}}
+<a class="back" href="/drafts">All drafts</a>
+<div class="heading"><h1>Review workflow</h1><span class="status {{.Draft.State}}">{{label .Draft.State}}</span></div>
+{{with .Draft.Summary}}<p class="description">{{.}}</p>{{end}}
+{{if .Form.Error}}<p class="notice">{{.Form.Error}}</p>{{end}}
+{{with .Draft.NextAction.Message}}<p class="panel">{{.}}</p>{{end}}
+{{if eq .Draft.State "needs_input"}}
+{{if or (eq .Draft.NextAction.Type "choose") (eq .Draft.NextAction.Type "plan")}}
+<h2>Planner needs an answer</h2>
+<form class="panel editor" method="post" action="/drafts/{{.Draft.DraftID}}/answer">
+  <input type="hidden" name="revision" value="{{.Draft.Revision}}">
+  {{with .Draft.NextAction.Options}}
+  <div class="field">
+    <label for="answer-option">Choose an option</label>
+    <select id="answer-option" name="option">
+      <option value="">Write your own answer below</option>
+      {{range .}}<option value="{{.}}">{{.}}</option>{{end}}
+    </select>
+  </div>
+  {{end}}
+  <div class="field">
+    <label for="draft-answer">Your answer</label>
+    <textarea id="draft-answer" name="answer" rows="5"></textarea>
+    <p class="muted">Answer the question, or describe the change you want. An option above takes precedence when selected.</p>
+  </div>
+  <div class="actions"><button class="primary" type="submit">Send answer</button></div>
+</form>
+{{end}}
+{{end}}
+{{if .Draft.Definition}}
+<section class="panel">
+  <h2>Workflow graph</h2>
+  {{with .Graph}}<div class="graph">{{.}}</div>{{end}}
+  <p class="muted">Select a step in the graph to jump to its editor. Arrows show output references and conditions.</p>
+</section>
+{{end}}
+{{with .Draft.Review}}
+<details class="panel" open><summary>Review</summary>
+<dl class="summary">
+  <div><dt>Name</dt><dd>{{.Name}}</dd></div>
+  <div><dt>Trigger</dt><dd>{{.Trigger}}</dd></div>
+  <div><dt>Model steps</dt><dd>{{.ModelSteps}}</dd></div>
+  <div><dt>Content hash</dt><dd><code>{{.ContentHash}}</code></dd></div>
+</dl>
+{{if .Steps}}
+<h2>Steps</h2>
+<div class="table-wrap"><table>
+  <caption class="sr-only">Workflow steps</caption>
+  <thead><tr><th scope="col">Step</th><th scope="col">Kind</th><th scope="col">Uses</th><th scope="col">Effect</th><th scope="col">Condition</th></tr></thead>
+  <tbody>{{range .Steps}}<tr><th scope="row">{{.ID}}</th><td>{{.Kind}}</td><td>{{.Uses}}</td><td><span class="status">{{.Effect}}</span></td><td>{{.When}}</td></tr>{{end}}</tbody>
+</table></div>
+{{end}}
+{{if .Effects}}<h2>Effects</h2><ul>{{range .Effects}}<li>{{.}}</li>{{end}}</ul>{{end}}
+{{if .Dependencies}}<h2>Dependencies</h2><ul>{{range .Dependencies}}<li><code>{{.}}</code></li>{{end}}</ul>{{end}}
+{{if .Connections}}<h2>Connections</h2><ul>{{range .Connections}}<li>{{.}}</li>{{end}}</ul>{{end}}
+{{if .CLIs}}<h2>Command-line programs</h2><ul>{{range .CLIs}}<li>{{.}}</li>{{end}}</ul>{{end}}
+{{if .Skills}}<h2>Skills</h2><ul>{{range .Skills}}<li><code>{{.}}</code></li>{{end}}</ul>{{end}}
+{{if .Code}}<h2>Generated code</h2>{{range .Code}}<article class="panel step"><h3>{{.ID}}</h3><pre>{{.Source}}</pre><details><summary>Permissions</summary><pre>{{json .Permissions}}</pre></details></article>{{end}}{{end}}
+</details>
+{{end}}
+{{if eq .Draft.State "ready_for_review"}}
+<div class="actions">
+  <form method="post" action="/drafts/{{.Draft.DraftID}}/test"><input type="hidden" name="revision" value="{{.Draft.Revision}}"><button type="submit">Test workflow</button></form>
+  <form method="post" action="/drafts/{{.Draft.DraftID}}/test"><input type="hidden" name="revision" value="{{.Draft.Revision}}"><input type="hidden" name="allow_writes" value="on"><button type="submit" class="danger">Test with writes</button></form>
+  <form method="post" action="/drafts/{{.Draft.DraftID}}/register"><input type="hidden" name="revision" value="{{.Draft.Revision}}"><button type="submit" class="primary">Register and approve</button></form>
+</div>
+<p class="action-note muted">A test starts from empty task state, stores no run, and blocks external writes unless you choose to allow them. Registration approves the exact version below.</p>
+{{end}}
+{{with .Test}}
+<h2>Test result</h2>
+<dl class="summary panel">
+  <div><dt>Status</dt><dd><span class="status {{.Status}}">{{label .Status}}</span></dd></div>
+  <div><dt>Steps</dt><dd>{{len .Steps}}</dd></div>
+  <div><dt>Model calls</dt><dd>{{.ModelCalls}}</dd></div>
+</dl>
+{{if .Error}}<p class="notice">{{.Error}}</p>{{end}}
+<details class="panel"><summary>Full result</summary><pre>{{json .}}</pre></details>
+{{end}}
+{{if .Draft.Definition}}
+<details class="panel" open><summary>Edit steps</summary>
+{{template "steps-form" .Steps}}
+</details>
+{{end}}
+{{if or (eq .Draft.State "needs_input") (eq .Draft.State "ready_for_review")}}
+<details class="panel" {{if not .Draft.Definition}}open{{end}}><summary>Edit workflow JSON</summary>
+{{template "workflow-form" .Form}}
+</details>
+{{end}}
+{{end}}
+
+{{define "steps-form"}}
+<form class="steps" method="post" action="/drafts/{{.DraftID}}/steps">
+  <input type="hidden" name="revision" value="{{.Revision}}">
+  <input type="hidden" name="step_count" value="{{len .Steps}}">
+  <div class="field">
+    <label for="steps-summary">Summary for the approver</label>
+    <input id="steps-summary" name="summary" value="{{.Summary}}">
+    <p class="muted">Two or three plain sentences describing what this version does.</p>
+  </div>
+  {{range .Steps}}
+  <article class="panel step-editor" id="step-{{.ID}}">
+    <div class="heading"><h3>Step {{.Index}}: {{.ID}}</h3><code>{{.Uses}}</code></div>
+    <input type="hidden" name="step_{{.Index}}_source" value="{{.Source}}">
+    <div class="field">
+      <label for="step-id-{{.Index}}">Step ID</label>
+      <input id="step-id-{{.Index}}" name="step_{{.Index}}_id" value="{{.ID}}" required>
+    </div>
+    {{if .Advanced}}
+    <p class="muted">For a {{.Kind}} step, edit its instructions, source and permissions under Edit workflow JSON.</p>
+    {{end}}
+    <input type="hidden" name="step_{{.Index}}_input_count" value="{{len .Inputs}}">
+    <h4>Inputs</h4>
+    {{range .Inputs}}
+    <div class="input-row">
+      <label>Key<input name="step_{{.StepIndex}}_input_{{.Index}}_key" value="{{.Key}}"></label>
+      <label>Value (JSON)<textarea name="step_{{.StepIndex}}_input_{{.Index}}_value" rows="2" spellcheck="false">{{.Value}}</textarea></label>
+      <button name="remove_input" value="{{.StepIndex}}:{{.Index}}">Remove input</button>
+    </div>
+    {{end}}
+    <div class="actions"><button name="add_input" value="{{.Index}}">Add input</button></div>
+    <div class="field">
+      <label for="when-ref-{{.Index}}">Condition ref</label>
+      <input id="when-ref-{{.Index}}" name="step_{{.Index}}_when_ref" value="{{.WhenRef}}" placeholder="step.field">
+      <p class="muted">Leave empty to always run this step.</p>
+    </div>
+    <div class="field">
+      <label for="when-is-{{.Index}}">Condition</label>
+      <select id="when-is-{{.Index}}" name="step_{{.Index}}_when_is">
+        <option value="" {{if not .WhenIs}}selected{{end}}>Always run</option>
+        <option value="nonempty" {{if eq .WhenIs "nonempty"}}selected{{end}}>ref is non-empty</option>
+        <option value="empty" {{if eq .WhenIs "empty"}}selected{{end}}>ref is empty</option>
+        <option value="true" {{if eq .WhenIs "true"}}selected{{end}}>ref is true</option>
+        <option value="false" {{if eq .WhenIs "false"}}selected{{end}}>ref is false</option>
+      </select>
+    </div>
+    <div class="field">
+      <label for="timeout-{{.Index}}">Timeout (seconds)</label>
+      <input type="number" min="0" id="timeout-{{.Index}}" name="step_{{.Index}}_timeout" value="{{.Timeout}}">
+    </div>
+    <div class="actions">
+      <button name="move_up" value="{{.Index}}">Move up</button>
+      <button name="move_down" value="{{.Index}}">Move down</button>
+      <button name="remove_step" value="{{.Index}}" class="danger">Remove step</button>
+    </div>
+  </article>
+  {{end}}
+  <div class="actions">
+    <button type="submit" name="action" value="save" class="primary">Save steps</button>
+    <button type="submit" name="action" value="add">Add step</button>
+  </div>
+  <p class="muted">Adding, removing and moving rows updates this form only. Choose Save steps to submit the result for review.</p>
+</form>
 {{end}}

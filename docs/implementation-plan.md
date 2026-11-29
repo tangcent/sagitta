@@ -123,8 +123,10 @@ Decisions made while implementing:
 
 - Browser controls can pause or resume a schedule, start the current approved version manually, and request cancellation of an active run. Mutations use authenticated, same-origin POST requests.
 
+- Browser workflow editing reuses the draft path instead of a separate write path. The dashboard starts a draft from plain words, which the configured service planner turns into a workflow; an edit prefills the approved task's current definition. When planning needs a fact, the draft page shows the question and an answer form continues the same draft through `AnswerDraft`, so a browser user can finish without the CLI. The draft renders the definition as a server-side SVG diagram using go-mermaid, with arrows for `$ref` inputs and `when` conditions and links from each node to its step editor; the raw JSON stays in a collapsed panel. Step-level editing changes IDs, input keys and raw JSON values, conditions and timeouts, and can add, remove or reorder steps: row actions only reshape the form, while Save steps submits the rebuilt definition through `SubmitDraft`. Model instructions, code source and permissions stay in the JSON editor so the approval covers them unchanged. The page shows the same review of steps, effects, code and dependencies as the CLI, tests from empty state, and registers the reviewed version. Every mutation carries the last seen revision, so a stale form cannot overwrite a newer draft. A test blocks external writes unless the user explicitly allows them, and registration approves exactly the definition on screen. No browser JavaScript is added, so the loopback dashboard keeps its strict content security policy.
+
 - Release packaging builds Apple Silicon and Intel archives and a shell installer. The installer registers the per-user service and supports `--with skills,mcp` for agent setup. An isolated smoke test covers installation, upgrade with run history intact, and rollback after a failed service registration. [v0.1.0](https://github.com/tangcent/sagitta/releases/tag/v0.1.0) is the first macOS release.
-- Browser workflow editing, tool catalog management, and the native desktop app remain planned.
+- Tool catalog management and the native desktop app remain planned.
 
 ## First workflow
 
