@@ -30,7 +30,9 @@ type NextAction struct {
 	Type    string   `json:"type"`
 	Message string   `json:"message"`
 	Options []string `json:"options,omitempty"`
-	URL     string   `json:"url,omitempty"`
+	// PlannerSetup identifies a missing planner configuration.
+	PlannerSetup bool   `json:"planner_setup,omitempty"`
+	URL          string `json:"url,omitempty"`
 	// Call is the CLI command that submits the answer.
 	Call string `json:"call,omitempty"`
 	// Connections lists, for sign_in, each integration to sign in to,
@@ -77,6 +79,7 @@ func viewDraft(d store.Draft) DraftView {
 		v.Conversation = []store.Turn{}
 	}
 	_ = json.Unmarshal(d.Body.NextAction, &v.NextAction)
+	v.NextAction.PlannerSetup = needsPlannerSetup(d)
 	if v.NextAction.Type == "" {
 		v.NextAction.Type = "none"
 	}
@@ -254,12 +257,27 @@ func (c *Core) SubmitDraft(id string, revision int, def workflow.Definition, sum
 	return viewDraft(d), nil
 }
 
+// Match the persisted error so drafts saved before planner setup guidance can resume too.
+func needsPlannerSetup(d store.Draft) bool {
+	return d.State == store.DraftNeedsInput && d.Body.PlannedBy == PlanByService && d.Body.Error == plannerNotConfigured
+}
+
+// RetryDraftPlan resumes a service draft after planner configuration without
+// adding a user turn.
+func (c *Core) RetryDraftPlan(ctx context.Context, id string, revision int) (DraftView, error) {
+	return c.continueDraftPlan(ctx, id, revision, "")
+}
+
 // AnswerDraft adds the user's answer (or a requested change) to the draft
 // and plans again. revision must be the one the caller last saw.
 func (c *Core) AnswerDraft(ctx context.Context, id string, revision int, text string) (DraftView, error) {
 	if strings.TrimSpace(text) == "" {
 		return DraftView{}, errf(CodeInvalid, "answer text is required")
 	}
+	return c.continueDraftPlan(ctx, id, revision, text)
+}
+
+func (c *Core) continueDraftPlan(ctx context.Context, id string, revision int, text string) (DraftView, error) {
 	d, err := c.loadDraft(id)
 	if err != nil {
 		return DraftView{}, err
@@ -275,9 +293,14 @@ func (c *Core) AnswerDraft(ctx context.Context, id string, revision int, text st
 	case store.DraftPlanning:
 		return DraftView{}, c.staleErr(id)
 	}
+	if text == "" && !needsPlannerSetup(d) {
+		return DraftView{}, errf(CodeInvalid, "draft %s is not waiting for planner setup", id)
+	}
 	now := c.now()
 	d.State, d.UpdatedAt, d.Body.Error = store.DraftPlanning, now, ""
-	d.Body.Conversation = append(d.Body.Conversation, store.Turn{Role: "user", Text: text, At: now})
+	if text != "" {
+		d.Body.Conversation = append(d.Body.Conversation, store.Turn{Role: "user", Text: text, At: now})
+	}
 	agent := d.Body.PlannedBy == PlanByAgent
 	if agent {
 		// The answer is recorded for the agent, which sees it in the brief.

@@ -18,6 +18,7 @@ import (
 	"github.com/tangcent/sagitta/internal/core"
 	"github.com/tangcent/sagitta/internal/model"
 	"github.com/tangcent/sagitta/internal/ops"
+	"github.com/tangcent/sagitta/internal/planner"
 	"github.com/tangcent/sagitta/internal/store"
 	"github.com/tangcent/sagitta/internal/workflow"
 )
@@ -118,7 +119,10 @@ func TestDashboardWorkflowEditing(t *testing.T) {
 	draftID := strings.TrimPrefix(location, "/drafts/")
 	revision := revisionOf(draftID)
 
-	get(location, http.StatusOK, "Review workflow", "ready for review", "Register and approve", "result.log@1", "first-task")
+	page := get(location, http.StatusOK, "Review workflow", "ready for review", "Register and approve", "result.log@1", "first-task")
+	if strings.Contains(page.Body.String(), "Runtime model setup") {
+		t.Fatal("workflow without model steps should not show runtime guidance")
+	}
 	get("/drafts", http.StatusOK, "A manual task that records a result.")
 
 	// A stale revision cannot register or test a newer draft.
@@ -289,49 +293,113 @@ func TestDashboardNaturalLanguagePlanning(t *testing.T) {
 	get(taskPath+"/edit", http.StatusOK, "Describe the task in plain words", "Edit workflow JSON")
 }
 
-func TestDashboardPlanningWithoutProvider(t *testing.T) {
+func TestDashboardProviderSetupAndRetry(t *testing.T) {
 	st, err := store.Open(filepath.Join(t.TempDir(), "sagitta.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer st.Close()
-	c := core.New(core.Config{Store: st, Ops: ops.Builtin()})
+	t.Setenv("SAGITTA_TEST_RUNTIME_KEY", "")
+	def := workflow.Definition{
+		Name: "planned-task", Trigger: workflow.Trigger{Type: "manual"},
+		Steps: []workflow.Step{
+			{ID: "log", Op: "result.log@1", Input: map[string]json.RawMessage{"value": json.RawMessage(`"planned"`)}},
+			{ID: "conditional", When: &workflow.Condition{Ref: "log.logged", Is: "false"}, Model: &workflow.ModelStep{
+				Instructions: "Summarize the input.",
+				OutputSchema: json.RawMessage(`{"type":"object","properties":{"summary":{"type":"string"}}}`),
+			}},
+		},
+	}
+	fake := &model.Fake{Replies: []string{plannerReply("ready", "A manual task with a conditional model step.", "", nil, &def)}}
+	c := core.New(core.Config{Store: st, Ops: ops.Builtin(), Providers: map[string]model.Provider{"planner": fake}})
 	defer c.Wait()
-	b := newBrowser(c, "127.0.0.1:47659")
 	const origin = "http://127.0.0.1:47659"
+	b := newBrowser(c, "127.0.0.1:47659")
 
-	link, err := url.Parse(b.issueLink())
-	if err != nil {
+	signIn := httptest.NewRecorder()
+	b.server.Handler.ServeHTTP(signIn, httptest.NewRequest(http.MethodGet, b.issueLink(), nil))
+	cookie := signIn.Result().Cookies()[0]
+	request := func(method, path string, values url.Values, want int) *httptest.ResponseRecorder {
+		t.Helper()
+		req := httptest.NewRequest(method, origin+path, strings.NewReader(values.Encode()))
+		req.AddCookie(cookie)
+		if method == http.MethodPost {
+			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			req.Header.Set("Origin", origin)
+		}
+		rec := httptest.NewRecorder()
+		b.server.Handler.ServeHTTP(rec, req)
+		if rec.Code != want {
+			t.Fatalf("%s %s: got %d want %d: %s", method, path, rec.Code, want, rec.Body)
+		}
+		return rec
+	}
+
+	const original = "Summarize my day when there is something new."
+	created := request(http.MethodPost, "/drafts/plan", url.Values{"request": {original}}, http.StatusSeeOther)
+	path := created.Header().Get("Location")
+	draftID := strings.TrimPrefix(path, "/drafts/")
+	load := func() core.DraftView {
+		t.Helper()
+		draft, err := c.GetDraft(draftID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return draft
+	}
+	revision := func(d core.DraftView) url.Values {
+		return url.Values{"revision": {strconv.Itoa(d.Revision)}}
+	}
+	waiting := load()
+	if waiting.State != store.DraftNeedsInput || !waiting.NextAction.PlannerSetup || waiting.Request != original {
+		t.Fatalf("draft without planner: %+v", waiting)
+	}
+	page := request(http.MethodGet, path, nil, http.StatusOK).Body.String()
+	for _, expected := range []string{"Set up a planner model", "sagitta provider add anthropic --planner", "Retry planning after setup", original} {
+		if !strings.Contains(page, expected) {
+			t.Fatalf("planner setup page missing %q", expected)
+		}
+	}
+	if strings.Contains(page, "Planner needs an answer") {
+		t.Fatal("missing planner is displayed as a question")
+	}
+	request(http.MethodPost, path+"/retry-plan", revision(waiting), http.StatusSeeOther)
+	again := load()
+	if !again.NextAction.PlannerSetup || len(again.Conversation) != 1 || fake.Calls() != 0 {
+		t.Fatalf("retry without configuration changed the request: %+v", again)
+	}
+
+	if _, err := c.SetProvider(core.ProviderConfig{Name: "runtime", Type: "deepseek", APIKeyRef: "env:SAGITTA_TEST_RUNTIME_KEY"}, false, true); err != nil {
 		t.Fatal(err)
 	}
-	signIn := httptest.NewRecorder()
-	b.server.Handler.ServeHTTP(signIn, httptest.NewRequest(http.MethodGet, link.String(), nil))
-	cookie := signIn.Result().Cookies()[0]
+	if _, err := c.SetProvider(core.ProviderConfig{Name: "planner", Type: "deepseek", APIKeyRef: "env:SAGITTA_TEST_RUNTIME_KEY"}, true, false); err != nil {
+		t.Fatal(err)
+	}
+	request(http.MethodPost, path+"/retry-plan", revision(waiting), http.StatusConflict)
+	retried := request(http.MethodPost, path+"/retry-plan", revision(again), http.StatusSeeOther)
+	if retried.Header().Get("Location") != path {
+		t.Fatalf("retry redirected away from the original draft: %s", retried.Header().Get("Location"))
+	}
+	ready := load()
+	if ready.State != store.DraftReadyForReview || ready.NextAction.PlannerSetup || ready.Definition == nil || ready.Definition.Name != def.Name {
+		t.Fatalf("retried draft: %+v", ready)
+	}
+	if fake.Calls() != 1 {
+		t.Fatalf("planner calls: %d", fake.Calls())
+	}
+	var input planner.Input
+	if err := json.Unmarshal(fake.Requests[0].Input, &input); err != nil || input.Request != original || len(input.Conversation) != 0 {
+		t.Fatalf("retried planner input: %+v, %v", input, err)
+	}
 
-	req := httptest.NewRequest(http.MethodPost, origin+"/drafts/plan", strings.NewReader(url.Values{"request": {"summarize my day"}}.Encode()))
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	req.Header.Set("Origin", origin)
-	req.AddCookie(cookie)
-	rec := httptest.NewRecorder()
-	b.server.Handler.ServeHTTP(rec, req)
-	if rec.Code != http.StatusSeeOther {
-		t.Fatalf("plan without provider: %d: %s", rec.Code, rec.Body)
+	page = request(http.MethodGet, path, nil, http.StatusOK).Body.String()
+	if !strings.Contains(page, "Runtime model setup") || !strings.Contains(page, "SAGITTA_TEST_RUNTIME_KEY") ||
+		strings.Index(page, "Runtime model setup") > strings.Index(page, "Test workflow") {
+		t.Fatal("missing runtime setup should be shown before the test action")
 	}
-	path := rec.Header().Get("Location")
-	draftID := strings.TrimPrefix(path, "/drafts/")
-	view, err := c.GetDraft(draftID)
-	if err != nil || view.State != store.DraftNeedsInput {
-		t.Fatalf("draft without provider: %+v, %v", view, err)
-	}
-	if !strings.Contains(view.NextAction.Message, "no planner model provider") {
-		t.Fatalf("missing setup hint: %s", view.NextAction.Message)
-	}
-	page := httptest.NewRecorder()
-	req = httptest.NewRequest(http.MethodGet, origin+path, nil)
-	req.AddCookie(cookie)
-	b.server.Handler.ServeHTTP(page, req)
-	if page.Code != http.StatusOK || !strings.Contains(page.Body.String(), "no planner model provider") {
-		t.Fatalf("draft page without provider: %d: %s", page.Code, page.Body)
+	page = request(http.MethodPost, path+"/test", revision(ready), http.StatusOK).Body.String()
+	if !strings.Contains(page, "Test result") || !strings.Contains(page, "succeeded") {
+		t.Fatal("runtime guidance should still allow a test that skips the model step")
 	}
 }
 

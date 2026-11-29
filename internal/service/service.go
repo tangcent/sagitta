@@ -734,19 +734,8 @@ func (h *handler) submitDraft(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *handler) writeDraft(w http.ResponseWriter, r *http.Request, d core.DraftView, err error) {
-	if err == nil && d.Definition != nil && d.State == "ready_for_review" {
-		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
-		defer cancel()
-		seen := make(map[string]bool)
-		for _, step := range d.Definition.Steps {
-			if step.Model == nil || seen[step.Model.Provider] {
-				continue
-			}
-			seen[step.Model.Provider] = true
-			if info, checkErr := h.c.ModelProviderGuidance(ctx, step.Model.Provider, false); checkErr == nil && info.Message != "" {
-				d.ProviderGuidance = append(d.ProviderGuidance, info)
-			}
-		}
+	if err == nil {
+		d.ProviderGuidance = h.c.DraftProviderGuidance(r.Context(), d)
 	}
 	write(w, d, err)
 }
