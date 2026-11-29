@@ -2,7 +2,19 @@
 
 Sagitta is a local-first automation project for turning natural-language requests into inspectable workflows. An LLM helps work out the steps when you create or change a task. A background service then runs the saved workflow when its trigger fires.
 
-**Status** — Early implementation. Stages 1 to 3 of the [implementation plan](docs/implementation-plan.md) work from the CLI: plan a task from plain words in your agent session, review and register it, and let the background service run it on schedule. Workflows can include reviewed, sandboxed JavaScript and reuse versioned tools. Workflows can call GitHub with your credential, which Sagitta keeps by reference and never shows the code. Agents can drive drafts through the Sagitta skill or the MCP server (`sagitta install skills`, `sagitta install mcp`). Workflows can call tools on MCP servers you register (`sagitta mcp-server add`), and a draft can offer to install a missing one from a small curated catalog. Workflows can also run a few fixed GitHub CLI (`gh`) operations with your own `gh` sign-in, and use agent skills you store with `sagitta skill add`. The optional local dashboard shows registered tasks and run history. The desktop app and other integrations described below are still design.
+**Status** — Pre-release. You can build Sagitta from source on macOS and use
+the CLI, agent skill, or MCP server to plan, review, and schedule workflows.
+The optional local dashboard shows approved versions, run history, and step
+results. It can pause and resume schedules, run approved workflows, and cancel
+active runs.
+
+Workflows support sandboxed JavaScript, versioned tools, registered MCP servers,
+selected GitHub CLI operations, and stored skill resources. Scheduled model
+steps use an explicitly configured API provider.
+
+The macOS installer and packaging workflow are implemented. The first GitHub
+release and native desktop app are pending. See the
+[implementation plan](docs/implementation-plan.md) for the remaining work.
 
 ## Install
 
@@ -10,7 +22,6 @@ Every install starts from the same base: the Sagitta CLI and its background serv
 
 | Method | How |
 | --- | --- |
-| Desktop app | Download and run the installer. It includes the CLI and background service, and its settings can add the other components. |
 | CLI | Run the macOS shell installer below. |
 | Agent skill | Install the CLI, then run `sagitta install skills`. |
 | MCP server | Install the CLI, then run `sagitta install mcp`. |
@@ -61,8 +72,8 @@ For example, ask Sagitta to check your GitHub PRs every hour and notify you in L
 
 | Entry point | How it reaches the core |
 | --- | --- |
-| Desktop app | The app calls Sagitta Core. |
-| Web dashboard | After `sagitta install web`, the background service serves a local dashboard with the same operations as the other clients. Bookmark it, or reopen it with `sagitta web open`. |
+| Desktop app | Planned. |
+| Web dashboard | After `sagitta install web`, the background service serves the local task and run dashboard. Reopen it with `sagitta web open`. |
 | CLI | The CLI calls Sagitta Core and can be used without the desktop app. |
 | Agent skill | An agent follows the Sagitta skill and calls the CLI. |
 | MCP server | An agent calls a Sagitta MCP tool, which invokes the CLI. |
