@@ -115,6 +115,11 @@ An invalid workflow is rejected with every problem listed, and the draft stays a
 ./sagitta draft register <draft> --revision <n>
 ```
 
+By default, `draft test` rejects workflows that can write outside Sagitta or
+start an outbound MCP server in the test. Review those effects first. To allow
+real writes for one test, pass `--allow-writes --revision <n>` with the reviewed
+revision. Every test starts from empty task state and discards it afterward.
+
 `draft create "<change>" --task <task>` starts a change to an existing task the same way. Every draft command takes `--json` and returns `draft_id`, `revision`, `state`, `next_action` and `summary`, so an agent can drive it.
 
 ### Model steps

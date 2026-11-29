@@ -47,7 +47,8 @@ Usage:
   sagitta draft submit <draft> --revision N -f workflow.json --summary "..." [--tool tool.json ...]
                                                    submit the workflow your agent session planned,
                                                    with any reusable tools it proposes
-  sagitta draft show|test <draft>
+  sagitta draft show <draft>
+  sagitta draft test <draft> [--allow-writes --revision N]
   sagitta draft answer <draft> --revision N --text "..."   answer a question or ask for a change
   sagitta draft require <draft> --revision N --capability=<name> --reason="..."
                                                    ask for a capability that is not installed

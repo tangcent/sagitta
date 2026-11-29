@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/tangcent/sagitta/internal/coderun"
 	"github.com/tangcent/sagitta/internal/core"
 	"github.com/tangcent/sagitta/internal/model"
 	"github.com/tangcent/sagitta/internal/ops"
@@ -15,6 +16,7 @@ import (
 	"github.com/tangcent/sagitta/internal/runner"
 	"github.com/tangcent/sagitta/internal/store"
 	"github.com/tangcent/sagitta/internal/testutil"
+	"github.com/tangcent/sagitta/internal/tools"
 	"github.com/tangcent/sagitta/internal/workflow"
 )
 
@@ -47,6 +49,99 @@ func newDraftEnv(t *testing.T) *draftEnv {
 	c := core.New(core.Config{Store: st, Ops: ops.Builtin(), Provider: rt, Planner: pl, Now: clk.Now, TimeZone: "Asia/Shanghai"})
 	t.Cleanup(func() { c.Wait(); st.Close() })
 	return &draftEnv{env: &env{t: t, dir: dir, clock: clk, fake: rt, st: st, c: c}, planner: pl, runtime: rt}
+}
+
+func TestDraftExternalWritesRequireReviewedRevision(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(filepath.Join(t.TempDir(), "sagitta.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+
+	readCalls, writeCalls := 0, 0
+	reg := ops.Builtin()
+	reg.Register(ops.Op{OpSpec: workflow.OpSpec{Name: "test.read", Version: "1", Effect: workflow.EffectRead},
+		Run: func(context.Context, *ops.Env, map[string]any) (map[string]any, error) {
+			readCalls++
+			return nil, nil
+		}})
+	reg.Register(ops.Op{OpSpec: workflow.OpSpec{Name: "test.write", Version: "1", Effect: workflow.EffectWrite},
+		Run: func(context.Context, *ops.Env, map[string]any) (map[string]any, error) {
+			writeCalls++
+			return nil, nil
+		}})
+	reg.Register(ops.Op{OpSpec: workflow.OpSpec{
+		Name: "mcp.test.read", Version: "1", Effect: workflow.EffectRead,
+		MCP: &workflow.MCPInfo{Server: "test", ServerVersion: 1, ReadOnlyHint: true},
+	}, Run: func(context.Context, *ops.Env, map[string]any) (map[string]any, error) {
+		t.Fatal("a draft test launched an MCP operation")
+		return nil, nil
+	}})
+	c := core.New(core.Config{Store: st, Ops: reg})
+	e := &env{c: c}
+
+	schema := json.RawMessage(`{"type":"object","properties":{"ok":{"type":"boolean"}}}`)
+	code := workflow.CodeStep{Source: "function main(input) { return {ok: true}; }", OutputSchema: schema}
+	inner := tools.Def{Name: "test.inner", Description: "Use a write operation.", Source: code.Source, OutputSchema: schema,
+		Permissions: coderun.Permissions{Ops: []string{"test.write@1"}}}
+	outer := tools.Def{Name: "test.outer", Description: "Use the inner tool.", Source: code.Source, OutputSchema: schema,
+		Permissions: coderun.Permissions{Ops: []string{"test.inner@1"}}}
+	netCode := code
+	netCode.Permissions.WriteHosts = []string{"example.test"}
+	callsWrite := code
+	callsWrite.Permissions.Ops = []string{"test.write@1"}
+	callsMCP := code
+	callsMCP.Permissions.Ops = []string{"mcp.test.read@1"}
+	for _, tc := range []struct {
+		name     string
+		step     workflow.Step
+		proposed []tools.Def
+	}{
+		{name: "direct write", step: workflow.Step{Op: "test.write@1"}},
+		{name: "code HTTPS write permission", step: workflow.Step{Code: &netCode}},
+		{name: "code calls a write op", step: workflow.Step{Code: &callsWrite}},
+		{name: "proposed tool calls a tool with write permission", step: workflow.Step{Op: "test.outer@1"}, proposed: []tools.Def{inner, outer}},
+		{name: "direct MCP read claim", step: workflow.Step{Op: "mcp.test.read@1"}},
+		{name: "code invokes a tool with an MCP read claim", step: workflow.Step{Code: &callsMCP}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.step.ID = "effect"
+			def := workflow.Definition{Name: "guard", Trigger: workflow.Trigger{Type: "manual"},
+				Steps: []workflow.Step{{ID: "read", Op: "test.read@1"}, tc.step}}
+			d := agentDraft(t, e, "Test workflow effects.", "", def, tc.proposed...)
+			_, err := c.TestDraft(ctx, d.DraftID)
+			if !isCode(err, core.CodeDraftTestWrites) || !strings.Contains(err.Error(), "effect") {
+				t.Fatalf("default test: %v", err)
+			}
+			if readCalls != 0 || writeCalls != 0 {
+				t.Fatalf("denial ran steps: reads=%d writes=%d", readCalls, writeCalls)
+			}
+		})
+	}
+
+	def := workflow.Definition{Name: "with-opt-in", Trigger: workflow.Trigger{Type: "manual"},
+		Steps: []workflow.Step{{ID: "write", Op: "test.write@1"}}}
+	d := agentDraft(t, e, "Run one write.", "", def)
+	if _, err := c.TestDraftWithOptions(ctx, d.DraftID, core.DraftTestOptions{AllowWrites: true}); !isCode(err, core.CodeInvalid) {
+		t.Fatalf("missing revision: %v", err)
+	}
+	if _, err := c.TestDraftWithOptions(ctx, d.DraftID, core.DraftTestOptions{AllowWrites: true, Revision: d.Revision - 1}); !isCode(err, core.CodeStale) {
+		t.Fatalf("stale confirmation: %v", err)
+	}
+	if writeCalls != 0 {
+		t.Fatalf("invalid confirmation ran %d writes", writeCalls)
+	}
+	res, err := c.TestDraftWithOptions(ctx, d.DraftID, core.DraftTestOptions{AllowWrites: true, Revision: d.Revision})
+	if err != nil || res.Status != runner.StatusSucceeded || writeCalls != 1 || !res.EffectStarted {
+		t.Fatalf("confirmed test: status=%s writes=%d started=%v error=%v", res.Status, writeCalls, res.EffectStarted, err)
+	}
+	if _, err := c.TestDraft(ctx, d.DraftID); !isCode(err, core.CodeDraftTestWrites) || writeCalls != 1 {
+		t.Fatalf("confirmation carried over: writes=%d error=%v", writeCalls, err)
+	}
+	if runs, err := c.ListRuns("", 10); err != nil || len(runs) != 0 {
+		t.Fatalf("draft test stored run history: %+v %v", runs, err)
+	}
 }
 
 // The stage 2 exit criterion: the first workflow from a natural-language

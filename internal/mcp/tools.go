@@ -9,7 +9,7 @@ const Instructions = `Sagitta plans a task once and then runs it on a schedule w
    - install: tell the user what next_action.install is, why the task needs it, and the two places it can go (installs: only for Sagitta, or system-wide) with their commands. Run the commands only if the user approves; then call draft_recheck. If they decline, call draft_decide with decline.
    - choose with candidates: ask which candidate to install, then call draft_decide with choose (or decline).
    - sign_in: tell the user which connections to sign in to, using next_action.connections (reason, setup_url and the setup commands they run themselves). Never ask for or handle the credential. When they say they are done, call draft_recheck.
-   - review: show the user the review (trigger, steps, effects, code) and ask for approval. Call draft_register only after they approve.
+   - review: show the user the review (trigger, steps, effects, code) and ask for approval. Call draft_register only after they approve. Before a draft_test that can write outside Sagitta, show the effects and obtain explicit approval for that test, then pass allow_writes and the reviewed revision.
    - none: nothing to do.
 3. Always pass the revision from the latest response. A stale_revision error carries the current draft in error.current; show it to the user and continue from it.`
 
@@ -143,9 +143,20 @@ var tools = []tool{
 			return []string{"draft", "recheck", a.id("draft_id"), "--revision", a.revision()}
 		}},
 	{Name: "draft_test", Title: "Test-run a draft",
-		Description: "Run the draft's workflow once without registering it, from empty state. Its write steps do run, so ask the user first if the workflow writes anywhere outside Sagitta.",
-		Params:      []param{pDraft},
-		Build:       func(a *argReader) []string { return []string{"draft", "test", a.id("draft_id")} }},
+		Description: "Run the draft once from empty state without registering it. A workflow that can write outside Sagitta needs separate, explicit user approval for the test. After approval, pass allow_writes and the reviewed revision.",
+		Params: []param{pDraft,
+			{Name: "revision", Type: "integer", Description: "the reviewed draft revision, required when allow_writes is true"},
+			{Name: "allow_writes", Type: "boolean", Description: "allow real external writes for this one test after the user explicitly approves"}},
+		Build: func(a *argReader) []string {
+			args := []string{"draft", "test", a.id("draft_id")}
+			if _, ok := a.args["revision"]; ok {
+				args = append(args, "--revision", a.revision())
+			}
+			if allow, _ := a.args["allow_writes"].(bool); allow {
+				args = append(args, "--allow-writes")
+			}
+			return args
+		}},
 	{Name: "draft_register", Title: "Approve and register",
 		Description: "Approve the reviewed workflow and schedule it. Call this only after showing the user the review and getting their explicit approval: registering lets it run unattended with the permissions shown.",
 		Params:      []param{pDraft, pRevision},

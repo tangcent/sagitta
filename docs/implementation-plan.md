@@ -32,7 +32,7 @@ Decisions made while implementing:
 - The Claude provider uses the official Go SDK, defaulting to `claude-opus-5-5` with server-side refusal fallbacks enabled. Replies use structured outputs, and Sagitta validates them again against the full step schema, because the API does not accept constraints such as `maxLength`.
 - The planner returns the workflow as a JSON string inside its structured reply, because step inputs and model output schemas are free-form objects that structured outputs cannot describe.
 - Sources are registered by name with an absolute fixture path, and the planner writes that path into the workflow. Removing a source later does not change saved workflows.
-- `draft test` runs the workflow once from empty task state and stores nothing. Its model steps do call the runtime provider.
+- `draft test` runs the workflow once from empty task state and stores nothing. It rejects external writes and outbound MCP by default. An explicit opt-in applies once to the reviewed draft revision. Model steps still call the runtime provider.
 - Go 1.26, because the pure-Go SQLite driver (`modernc.org/sqlite`) needs it.
 
 **Stage 3 — generated code and reusable tools (done)**
