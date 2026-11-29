@@ -1,6 +1,18 @@
 # Install a macOS release
 
-Run the installer from a terminal in your macOS login session. Choose a release tag from the [releases page](https://github.com/tangcent/sagitta/releases). Replace `vX.Y.Z` below with that tag.
+Run the installer from a terminal in your macOS login session.
+
+```sh
+curl -fsSL https://github.com/tangcent/sagitta/releases/latest/download/install.sh | sh
+```
+
+Use `| sh -s -- --with skills,mcp` to also configure the Sagitta skill and
+MCP server in the Claude Code and Codex clients found on your PATH. Either
+component can be requested individually. The installer preserves existing
+Sagitta MCP registrations. If configuring a component fails, the CLI and
+service are still installed.
+
+For a pinned version, choose a release tag from the [releases page](https://github.com/tangcent/sagitta/releases). Replace `vX.Y.Z` below with that tag.
 
 ```sh
 version=vX.Y.Z
