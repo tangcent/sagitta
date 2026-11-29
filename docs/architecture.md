@@ -39,7 +39,7 @@ The CLI and the background service form the base layer. The install script and t
 
 ## Web dashboard
 
-The web dashboard lets people manage Sagitta from a browser instead of the desktop app or the terminal. It offers the same task and catalog operations as the other clients, and changes made there go through the same review and approval steps.
+The web dashboard shows registered tasks, approved versions, and run history. The design also calls for task and catalog management using the same review and approval operations as other clients.
 
 The background service serves the dashboard itself, so there is no separate server to start or keep running. It is off until installed. After that, it is available at a fixed loopback address whenever the service runs.
 
@@ -55,9 +55,9 @@ An agent can run the same commands, but asks the user before turning the dashboa
 
 **Access.** Loopback alone does not keep out other local processes or web pages, so the dashboard:
 
-- Admits a browser only through a one-time sign-in link issued by the CLI, the desktop app, or an agent. The link sets a long-lived session cookie (`HttpOnly`, `SameSite=Strict`), so later visits and bookmarks work without a new link. A browser without a session sees a page that explains how to get a link.
+- Admits a browser only through a one-time sign-in link issued by the CLI, the desktop app, or an agent. The link sets a long-lived session cookie (`HttpOnly`, `SameSite=Strict`), so later visits and bookmarks work without a new link while the service is running. Sessions are kept in memory and end when the service stops. A browser without a session sees a page that explains how to get a link.
 - Rejects requests whose `Host` or `Origin` header does not match its own address, which blocks DNS rebinding and cross-site requests.
-- Lists signed-in browsers in its settings, where the user can sign any of them out.
+- The design calls for listing and signing out individual browsers in settings.
 
 ## Compile a task
 

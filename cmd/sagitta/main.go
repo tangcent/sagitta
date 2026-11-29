@@ -24,6 +24,7 @@ import (
 	"github.com/tangcent/sagitta/internal/client"
 	"github.com/tangcent/sagitta/internal/coderun"
 	"github.com/tangcent/sagitta/internal/core"
+	"github.com/tangcent/sagitta/internal/dashboard"
 	"github.com/tangcent/sagitta/internal/launchd"
 	"github.com/tangcent/sagitta/internal/model"
 	"github.com/tangcent/sagitta/internal/ops"
@@ -80,6 +81,9 @@ Usage:
   sagitta mcp                                     serve the Sagitta MCP server on stdio, for agent clients
   sagitta install skills [--dir DIR] [--print]    install the Sagitta skill for agent clients
   sagitta install mcp                             show how to add the MCP server to agent clients
+  sagitta install web [--print]                   turn on the local dashboard and open it
+  sagitta web open [--print]                      open a fresh dashboard sign-in link
+  sagitta uninstall web                          turn off the dashboard and revoke browser sessions
 
   sagitta tool review|create -f tool.json         check, or publish and approve, a reusable tool version
   sagitta tool list
@@ -217,6 +221,10 @@ func main() {
 		err = skillCmd(g, rest)
 	case "install":
 		err = installCmd(g, rest)
+	case "uninstall":
+		err = uninstallWeb(g, rest)
+	case "web":
+		err = webCmd(g, rest)
 	default:
 		err = fmt.Errorf("unknown command %q; run `sagitta help`", cmd)
 	}
@@ -287,7 +295,12 @@ func serve(g globals, args []string) error {
 	if err != nil {
 		return err
 	}
-	srv := &http.Server{Handler: service.Handler(c), ReadHeaderTimeout: 10 * time.Second}
+	web := dashboard.New(c, g.home, dashboard.Address)
+	defer web.Close()
+	if err := web.Restore(); err != nil {
+		logger.Printf("web dashboard unavailable: %v", err)
+	}
+	srv := &http.Server{Handler: web.LocalControl(service.Handler(c)), ReadHeaderTimeout: 10 * time.Second}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()

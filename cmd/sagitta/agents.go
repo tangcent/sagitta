@@ -54,13 +54,14 @@ func mcpCmd(g globals, args []string) error {
 	return (&mcp.Server{Run: run, Version: version}).Serve(ctx, os.Stdin, os.Stdout)
 }
 
-// installCmd adds the agent components: the Sagitta skill, or the MCP
-// server registration for agent clients.
+// installCmd adds optional components for browsers and agent clients.
 func installCmd(g globals, args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: sagitta install skills [--dir DIR] [--print] | sagitta install mcp")
+		return errors.New("usage: sagitta install skills [--dir DIR] [--print] | sagitta install mcp | sagitta install web [--print]")
 	}
 	switch args[0] {
+	case "web":
+		return webLink(g, "enable", args[1:])
 	case "skills", "skill":
 		fs := flag.NewFlagSet("install skills", flag.ContinueOnError)
 		home, _ := os.UserHomeDir()

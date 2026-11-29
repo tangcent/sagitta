@@ -1,6 +1,6 @@
 # Sagitta implementation plan
 
-Sagitta is in stage 4. The first milestone is a macOS CLI that turns a natural-language request into a reviewable workflow, saves an approved version, and runs it on schedule after the CLI exits. The runner measures model calls and token usage so we can verify the benefit of planning up front.
+Sagitta has started stage 5 while the remaining stage 4 work continues. The first milestone is a macOS CLI that turns a natural-language request into a reviewable workflow, saves an approved version, and runs it on schedule after the CLI exits. The runner measures model calls and token usage so we can verify the benefit of planning up front.
 
 ## Current status
 
@@ -116,6 +116,10 @@ Decisions made while implementing:
 - A skill's scripts do not run. They would need their own runtime outside the code sandbox, and a skill script can do anything. The planner writes a code step for what a task needs from one. Code can read a skill's files as text, so data and templates work as they are.
 - Removing a skill keeps its stored versions. Tasks that pin one keep running with the copy they were approved with, while new and edited workflows cannot pin it. This differs from a removed MCP server, whose program is gone; a skill's copy is still in the store.
 - CLI arguments after `--` are left untouched, so an MCP server's own command line can contain flags such as `--home` or `--json`. Without this, the CLI read them as its own global flags.
+
+**Stage 5 — web, desktop, and installation (in progress)**
+
+- The optional loopback dashboard uses the same core as the CLI. It shows tasks, schedules, approved versions, and recent runs with step details and model usage. The service issues one-time sign-in links through its Unix socket. A service restart or disabling the dashboard revokes all browser sessions.
 
 ## First workflow
 
