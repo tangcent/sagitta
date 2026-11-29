@@ -157,8 +157,12 @@ func newBrowser(c *core.Core, host string) *browser {
 	mux.HandleFunc("GET /style.css", stylesheet)
 	mux.HandleFunc("GET /{$}", b.signedIn(b.tasks))
 	mux.HandleFunc("GET /tasks/{id}", b.signedIn(b.task))
+	mux.HandleFunc("POST /tasks/{id}/pause", b.signedIn(b.scheduleAction(c.Pause, "Sagitta could not pause this schedule.")))
+	mux.HandleFunc("POST /tasks/{id}/resume", b.signedIn(b.scheduleAction(c.Resume, "Sagitta could not resume this schedule.")))
+	mux.HandleFunc("POST /tasks/{id}/run", b.signedIn(b.runTask))
 	mux.HandleFunc("GET /runs", b.signedIn(b.runs))
 	mux.HandleFunc("GET /runs/{id}", b.signedIn(b.run))
+	mux.HandleFunc("POST /runs/{id}/cancel", b.signedIn(b.cancelRun))
 	b.server = &http.Server{
 		Handler:           b.localOnly(mux),
 		ReadHeaderTimeout: 5 * time.Second,
@@ -173,10 +177,17 @@ func (b *browser) localOnly(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
 		w.Header().Set("Cache-Control", "no-store")
-		w.Header().Set("Referrer-Policy", "no-referrer")
+		// A no-referrer policy would send Origin: null on form submissions.
+		// Keep it on the sign-in page, where the URL contains a one-time token.
+		referrerPolicy := "same-origin"
+		if r.URL.Path == "/signin" {
+			referrerPolicy = "no-referrer"
+		}
+		w.Header().Set("Referrer-Policy", referrerPolicy)
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		origins := r.Header.Values("Origin")
-		if r.Host != b.host || (len(origins) != 0 && (len(origins) != 1 || origins[0] != "http://"+b.host)) {
+		validOrigin := len(origins) == 1 && origins[0] == "http://"+b.host
+		if r.Host != b.host || (!validOrigin && (r.Method == http.MethodPost || len(origins) != 0)) {
 			http.Error(w, "Invalid dashboard address or origin.", http.StatusForbidden)
 			return
 		}

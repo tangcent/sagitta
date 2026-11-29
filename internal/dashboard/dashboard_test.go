@@ -1,6 +1,7 @@
 package dashboard
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -10,12 +11,14 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/tangcent/sagitta/internal/core"
 	"github.com/tangcent/sagitta/internal/model"
 	"github.com/tangcent/sagitta/internal/ops"
+	"github.com/tangcent/sagitta/internal/runner"
 	"github.com/tangcent/sagitta/internal/service"
 	"github.com/tangcent/sagitta/internal/store"
 	"github.com/tangcent/sagitta/internal/workflow"
@@ -140,8 +143,8 @@ func TestDashboardShowsScheduledRuns(t *testing.T) {
 	browse(http.MethodGet, origin+"/runs", "", "", http.StatusOK, runs[0].ID)
 	browse(http.MethodGet, origin+"/runs/"+runs[0].ID, "", "", http.StatusOK, "100 / 20", "succeeded")
 	browse(http.MethodGet, origin+"/runs/missing", "", "", http.StatusNotFound)
-	browse(http.MethodPost, origin+"/v1/web/disable", "", "", http.StatusNotFound)
-	browse(http.MethodPost, origin+"/v1/tasks/"+task.ID+"/pause", "", "", http.StatusNotFound)
+	browse(http.MethodPost, origin+"/v1/web/disable", "", origin, http.StatusNotFound)
+	browse(http.MethodPost, origin+"/v1/tasks/"+task.ID+"/pause", "", origin, http.StatusNotFound)
 
 	d.Close()
 	if err := d.Restore(); err != nil || d.browser == nil {
@@ -151,5 +154,164 @@ func TestDashboardShowsScheduledRuns(t *testing.T) {
 	localRequest(http.MethodPost, "/v1/web/disable", http.StatusOK)
 	if err := d.Restore(); err != nil || d.browser != nil {
 		t.Fatalf("disabled dashboard was restored: %v", err)
+	}
+}
+
+func TestDashboardTaskControls(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "sagitta.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	started := make(chan struct{})
+	cancelled := make(chan struct{})
+	release := make(chan struct{})
+	finish := sync.OnceFunc(func() { close(release) })
+	opsRegistry := ops.Builtin()
+	opsRegistry.Register(ops.Op{
+		OpSpec: workflow.OpSpec{Name: "fixture.wait", Version: "1", Effect: workflow.EffectNone},
+		Run: func(ctx context.Context, _ *ops.Env, _ map[string]any) (map[string]any, error) {
+			close(started)
+			select {
+			case <-ctx.Done():
+				close(cancelled)
+				<-release
+				return nil, ctx.Err()
+			case <-release:
+				return nil, nil
+			}
+		},
+	})
+	now := time.Date(2026, 11, 28, 16, 4, 0, 0, time.UTC)
+	c := core.New(core.Config{Store: st, Ops: opsRegistry, Now: func() time.Time { return now }})
+	defer func() { finish(); c.Wait() }()
+	registered, err := c.Create(workflow.Definition{
+		Name: "fixture-task", Trigger: workflow.Trigger{Type: "cron", Schedule: "*/5 * * * *", Timezone: "UTC"},
+		Steps: []workflow.Step{{ID: "wait", Op: "fixture.wait@1"}},
+	}, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const host = "127.0.0.1:47659"
+	const origin = "http://" + host
+	b := newBrowser(c, host)
+	taskID := registered.Task.ID
+	taskPath := "/tasks/" + taskID
+
+	request := func(method, path string) *http.Request {
+		return httptest.NewRequest(method, origin+path, nil)
+	}
+	serve := func(req *http.Request, want int, contains ...string) *httptest.ResponseRecorder {
+		t.Helper()
+		resp := httptest.NewRecorder()
+		b.server.Handler.ServeHTTP(resp, req)
+		if resp.Code != want {
+			t.Fatalf("%s %s: got %d, want %d: %s", req.Method, req.URL.Path, resp.Code, want, resp.Body)
+		}
+		for _, text := range contains {
+			if !strings.Contains(resp.Body.String(), text) {
+				t.Fatalf("%s %s: missing %q in %s", req.Method, req.URL.Path, text, resp.Body)
+			}
+		}
+		return resp
+	}
+	unsigned := request(http.MethodPost, taskPath+"/pause")
+	unsigned.Header.Set("Origin", origin)
+	serve(unsigned, http.StatusUnauthorized, "Sign in to Sagitta")
+	link, err := url.Parse(b.issueLink())
+	if err != nil {
+		t.Fatal(err)
+	}
+	signIn := serve(request(http.MethodGet, link.RequestURI()), http.StatusSeeOther)
+	cookies := signIn.Result().Cookies()
+	if len(cookies) != 1 {
+		t.Fatalf("sign-in cookies: %v", cookies)
+	}
+	signed := func(method, path string) *http.Request {
+		req := request(method, path)
+		req.AddCookie(cookies[0])
+		return req
+	}
+	submit := func(path string) *http.Request {
+		req := signed(http.MethodPost, path)
+		req.Header.Set("Origin", origin)
+		return req
+	}
+	serve(signed(http.MethodGet, taskPath+"/pause"), http.StatusMethodNotAllowed)
+	for _, tc := range []struct {
+		label   string
+		host    string
+		origins []string
+	}{
+		{label: "missing origin"},
+		{label: "null origin", origins: []string{"null"}},
+		{label: "different origin", origins: []string{"http://other.test"}},
+		{label: "different scheme", origins: []string{"https://" + host}},
+		{label: "multiple origins", origins: []string{origin, origin}},
+		{label: "different host", host: "other.test", origins: []string{origin}},
+	} {
+		t.Run(tc.label, func(t *testing.T) {
+			req := signed(http.MethodPost, taskPath+"/pause")
+			if tc.host != "" {
+				req.Host = tc.host
+			}
+			for _, value := range tc.origins {
+				req.Header.Add("Origin", value)
+			}
+			serve(req, http.StatusForbidden)
+		})
+	}
+	page := serve(signed(http.MethodGet, taskPath), http.StatusOK, "Pause schedule", "Run approved workflow now", "current approved version", "active")
+	if page.Header().Get("Referrer-Policy") != "same-origin" {
+		t.Fatal("task forms must preserve the same-origin Origin header")
+	}
+	pause := serve(submit(taskPath+"/pause"), http.StatusSeeOther)
+	if pause.Header().Get("Location") != taskPath {
+		t.Fatalf("pause redirect: %s", pause.Header().Get("Location"))
+	}
+	serve(signed(http.MethodGet, taskPath), http.StatusOK, "Resume schedule", "paused")
+	task, err := c.Get(taskID)
+	if err != nil || task.Task.Status != store.TaskPaused || task.Task.NextFireAt != nil || task.Task.CurrentVersion != registered.Task.CurrentVersion {
+		t.Fatalf("paused task: %+v, %v", task.Task, err)
+	}
+
+	kickoff := serve(submit(taskPath+"/run"), http.StatusSeeOther)
+	runPath := kickoff.Header().Get("Location")
+	if !strings.HasPrefix(runPath, "/runs/") {
+		t.Fatalf("run redirect: %s", runPath)
+	}
+	select {
+	case <-started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("manual run did not start")
+	}
+	serve(signed(http.MethodGet, runPath), http.StatusOK, "running", "Cancel run", "manual", "v1")
+	overlap := serve(submit(taskPath+"/run"), http.StatusSeeOther)
+	serve(signed(http.MethodGet, overlap.Header().Get("Location")), http.StatusOK, "skipped", "still active")
+	cancel := serve(submit(runPath+"/cancel"), http.StatusSeeOther)
+	if cancel.Header().Get("Location") != runPath {
+		t.Fatalf("cancel redirect: %s", cancel.Header().Get("Location"))
+	}
+	select {
+	case <-cancelled:
+	case <-time.After(3 * time.Second):
+		t.Fatal("run did not receive cancellation")
+	}
+	page = serve(signed(http.MethodGet, runPath), http.StatusOK, "Cancellation requested.", "Refresh status")
+	if strings.Contains(page.Body.String(), "Cancel run") {
+		t.Fatal("cancel button still visible while cancellation is pending")
+	}
+	finish()
+	c.Wait()
+	run, err := c.GetRun(strings.TrimPrefix(runPath, "/runs/"))
+	if err != nil || run.Status != runner.StatusCancelled || !run.CancelRequested || run.Version != registered.Task.CurrentVersion {
+		t.Fatalf("cancelled run: %+v, %v", run, err)
+	}
+	serve(submit(runPath+"/cancel"), http.StatusConflict, "This run is no longer active.", runPath)
+	serve(submit(taskPath+"/resume"), http.StatusSeeOther)
+	serve(signed(http.MethodGet, taskPath), http.StatusOK, "Pause schedule", "active")
+	task, err = c.Get(taskID)
+	if err != nil || task.Task.Status != store.TaskActive || task.Task.NextFireAt == nil || !task.Task.NextFireAt.Equal(now.Add(time.Minute)) {
+		t.Fatalf("resumed task: %+v, %v", task.Task, err)
 	}
 }

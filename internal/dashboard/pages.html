@@ -31,6 +31,10 @@
         <p>{{.Data}}</p>
         <pre><code>sagitta web open</code></pre>
       </section>
+    {{else if eq .Name "action-error"}}
+      <h1>{{.Title}}</h1>
+      <p class="notice">{{.Data.Message}}</p>
+      <a href="{{.Data.Back}}">Return to details</a>
     {{else}}
       <h1>{{.Title}}</h1>
       <p>{{.Data}}</p>
@@ -76,6 +80,21 @@
   <div><dt>Schedule</dt><dd>{{if .Task.Trigger.Schedule}}<code>{{.Task.Trigger.Schedule}}</code> {{.Task.Trigger.Timezone}}{{else}}Manual{{end}}</dd></div>
   <div><dt>Next run</dt><dd>{{clock (optionalTime .Task.NextFireAt)}}</dd></div>
 </dl>
+{{if ne .Task.Status "deleted"}}
+<div class="actions">
+  <form method="post" action="/tasks/{{.Task.ID}}/run">
+    <button class="primary" aria-describedby="run-now-note">Run approved workflow now</button>
+  </form>
+  {{if eq .Task.Trigger.Type "cron"}}
+    {{if eq .Task.Status "active"}}
+    <form method="post" action="/tasks/{{.Task.ID}}/pause"><button>Pause schedule</button></form>
+    {{else if eq .Task.Status "paused"}}
+    <form method="post" action="/tasks/{{.Task.ID}}/resume"><button>Resume schedule</button></form>
+    {{end}}
+  {{end}}
+</div>
+<p id="run-now-note" class="action-note muted">Runs the current approved version, including its external actions.</p>
+{{end}}
 <details class="panel"><summary>Workflow definition</summary><pre><code>{{json .Definition}}</code></pre></details>
 <h2>Recent runs</h2>
 {{template "run-table" .Runs}}
@@ -114,6 +133,16 @@
 <a class="back" href="/tasks/{{.TaskID}}">{{.TaskName}}</a>
 <div class="heading"><h1>Run details</h1><span class="status {{.Status}}">{{label .Status}}</span></div>
 {{if .Error}}<p class="notice">{{.Error}}</p>{{else if .Reason}}<p class="notice">{{label .Reason}}</p>{{end}}
+{{if eq .Status "running"}}
+<div class="actions">
+  {{if not .CancelRequested}}
+  <form method="post" action="/runs/{{.ID}}/cancel"><button class="danger">Cancel run</button></form>
+  {{else}}
+  <span role="status">Cancellation requested.</span>
+  {{end}}
+  <a href="/runs/{{.ID}}">Refresh status</a>
+</div>
+{{end}}
 <dl class="summary panel">
   <div><dt>Workflow version</dt><dd>v{{.Version}}</dd></div>
   <div><dt>Trigger</dt><dd>{{label .Trigger}}</dd></div>

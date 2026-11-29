@@ -121,6 +121,8 @@ Decisions made while implementing:
 
 - The optional loopback dashboard uses the same core as the CLI. It shows tasks, schedules, approved versions, and recent runs with step details and model usage. The service issues one-time sign-in links through its Unix socket. A service restart or disabling the dashboard revokes all browser sessions.
 
+- Browser controls can pause or resume a schedule, start the current approved version manually, and request cancellation of an active run. Mutations use authenticated, same-origin POST requests.
+
 ## First workflow
 
 "Every five minutes, check my configured source for new review requests. Log explicit requests directly, summarize ambiguous comments, and remember what was handled."
