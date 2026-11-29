@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
-	"flag"
 	"fmt"
 	"io"
 	"net/url"
@@ -18,12 +17,6 @@ import (
 	"github.com/tangcent/sagitta/internal/service"
 	"github.com/tangcent/sagitta/internal/tools"
 )
-
-// listFlag collects a repeatable flag.
-type listFlag []string
-
-func (l *listFlag) String() string     { return strings.Join(*l, ",") }
-func (l *listFlag) Set(v string) error { *l = append(*l, v); return nil }
 
 func readTool(path string) (tools.Def, error) {
 	var d tools.Def
@@ -45,30 +38,46 @@ func readTool(path string) (tools.Def, error) {
 	return d, nil
 }
 
-func toolCmd(g globals, args []string) error {
-	if len(args) == 0 {
-		return errors.New("usage: sagitta tool review|create|list|show")
-	}
-	c := client.New(g.socket())
-	sub := args[0]
-	fs := flag.NewFlagSet("tool "+sub, flag.ContinueOnError)
-	file := fs.String("f", "", "tool JSON file (- for stdin)")
-	pos, err := parseFlags(fs, args[1:])
-	if err != nil {
-		return err
-	}
+type toolCmd struct {
+	Review toolReviewCmd `cmd:"" help:"check a reusable tool version"`
+	Create toolCreateCmd `cmd:"" help:"publish and approve a reusable tool version"`
+	List   toolListCmd   `cmd:"" help:"list published tools"`
+	Show   toolShowCmd   `cmd:"" help:"show a tool"`
+}
+
+type toolReviewCmd struct {
+	File string `name:"f" short:"f" help:"tool JSON file (- for stdin)"`
+}
+
+type toolCreateCmd struct {
+	File string `name:"f" short:"f" help:"tool JSON file (- for stdin)"`
+}
+
+type toolListCmd struct{}
+
+type toolShowCmd struct {
+	Name string `arg:"" help:"tool name[@version]"`
+}
+
+func runTool(g globals, c *toolCmd, cmd string) error {
+	sub := strings.TrimPrefix(cmd, "tool ")
+	cl := client.New(g.socket())
 	switch sub {
 	case "review", "create":
-		if *file == "" {
+		file := c.Review.File
+		if sub == "create" {
+			file = c.Create.File
+		}
+		if file == "" {
 			return errors.New("-f tool.json is required")
 		}
-		d, err := readTool(*file)
+		d, err := readTool(file)
 		if err != nil {
 			return err
 		}
 		if sub == "review" {
 			var res service.ToolReviewResponse
-			raw, err := c.Do("POST", "/v1/tools/review", nil, d, &res)
+			raw, err := cl.Do("POST", "/v1/tools/review", nil, d, &res)
 			if err != nil {
 				return err
 			}
@@ -78,7 +87,7 @@ func toolCmd(g globals, args []string) error {
 			})
 		}
 		var res service.ToolCreateResponse
-		raw, err := c.Do("POST", "/v1/tools", nil, d, &res)
+		raw, err := cl.Do("POST", "/v1/tools", nil, d, &res)
 		if err != nil {
 			return err
 		}
@@ -92,7 +101,7 @@ func toolCmd(g globals, args []string) error {
 		})
 	case "list":
 		var ts []core.ToolView
-		raw, err := c.Do("GET", "/v1/tools", nil, nil, &ts)
+		raw, err := cl.Do("GET", "/v1/tools", nil, nil, &ts)
 		if err != nil {
 			return err
 		}
@@ -115,11 +124,8 @@ func toolCmd(g globals, args []string) error {
 			tw.Flush()
 		})
 	case "show":
-		if len(pos) != 1 {
-			return errors.New("usage: sagitta tool show <name[@version]>")
-		}
 		var t core.ToolView
-		raw, err := c.Do("GET", "/v1/tools/"+url.PathEscape(pos[0]), nil, nil, &t)
+		raw, err := cl.Do("GET", "/v1/tools/"+url.PathEscape(c.Show.Name), nil, nil, &t)
 		if err != nil {
 			return err
 		}
