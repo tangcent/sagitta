@@ -228,7 +228,7 @@
 <form class="panel editor" method="post" action="{{.PlanAction}}">
   <div class="field">
     <label for="plan-request">What should this task do?</label>
-    <textarea id="plan-request" name="request" rows="8" spellcheck="false" required>{{.Request}}</textarea>
+    <textarea id="plan-request" name="request" rows="8" spellcheck="false" placeholder="Create a task that ..." required>{{.Request}}</textarea>
     <p class="muted">Sagitta's planner writes the workflow. You review, test, and approve what it proposes.</p>
   </div>
   <div class="actions"><button class="primary" type="submit">Plan workflow</button></div>

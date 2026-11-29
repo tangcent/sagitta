@@ -102,7 +102,7 @@ func (b *browser) drafts(w http.ResponseWriter, _ *http.Request) {
 
 func (b *browser) newDraft(w http.ResponseWriter, _ *http.Request) {
 	b.renderForm(w, http.StatusOK, "New workflow", draftForm{
-		Action: "/drafts", PlanAction: "/drafts/plan", Request: "Create a task that ...", Workflow: starterWorkflow,
+		Action: "/drafts", PlanAction: "/drafts/plan", Workflow: starterWorkflow,
 	})
 }
 
