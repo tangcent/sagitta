@@ -2,8 +2,8 @@
 
 Sagitta is a local-first automation project for turning natural-language requests into inspectable workflows. An LLM helps work out the steps when you create or change a task. A background service then runs the saved workflow when its trigger fires.
 
-**Status** — Pre-release. You can build Sagitta from source on macOS and use
-the CLI, agent skill, or MCP server to plan, review, and schedule workflows.
+**Status** — Available on macOS. Use the CLI, agent skill, or MCP server to
+plan, review, and schedule workflows.
 The optional local dashboard shows approved versions, run history, and step
 results. It can pause and resume schedules, run approved workflows, and cancel
 active runs.
@@ -12,9 +12,9 @@ Workflows support sandboxed JavaScript, versioned tools, registered MCP servers,
 selected GitHub CLI operations, and stored skill resources. Scheduled model
 steps use an explicitly configured API provider.
 
-The macOS installer and packaging workflow are implemented. The first GitHub
-release and native desktop app are pending. See the
-[implementation plan](docs/implementation-plan.md) for the remaining work.
+Install the CLI and background service from
+[GitHub Releases](https://github.com/tangcent/sagitta/releases).
+The native desktop app is on the [implementation roadmap](docs/implementation-plan.md).
 
 ## Install
 
@@ -40,7 +40,7 @@ curl -fsSL https://github.com/tangcent/sagitta/releases/latest/download/install.
 ```
 
 The installer checks the archive checksum and registers the per-user
-background service. If no release is listed yet, [build from source](#development).
+background service. You can also [build from source](#development).
 See the [macOS installation guide](docs/install.md) for version-pinned, offline,
 and upgrade instructions.
 
