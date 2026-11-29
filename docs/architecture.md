@@ -68,7 +68,7 @@ validate and hand to the next stage.
 | --- | --- | --- | --- |
 | Model routing planner agent | Provider initialization or reconfiguration | Account model inventory and the needs of each role | Ordered provider and model pairs for workflow planning and runtime, with reasons |
 | Workflow planner agent | A user creates or changes a task | User request, available tools, sources, and the existing workflow on edits | A question or a draft workflow and any reusable tool proposals for review |
-| Runtime agent | An approved workflow reaches a model step | Step instructions, resolved inputs, and an output schema | A structured result for later steps |
+| Model step | An approved workflow reaches a step that calls a model | Step instructions, resolved inputs, and an output schema | A structured result for later steps |
 
 ```mermaid
 flowchart TD
@@ -83,14 +83,14 @@ flowchart TD
     Manager --> Runner["Workflow runner"]
     Runner -->|Fixed operation or code step| Program["Deterministic collection, filtering, or action"]
     Program -->|Step output| Runner
-    Runner -->|Reached model step with resolved inputs| Runtime["Runtime agent"]
-    Settings -->|Runtime route| Runtime
-    Runtime -->|Validated result| Runner
+    Runner -->|Step instructions and resolved inputs| ModelStep["Model call"]
+    Settings -->|Runtime route| ModelStep
+    ModelStep -->|Structured result| Runner
     Runner --> History["Run history and task state"]
 ```
 
 Core owns the model inventory, saved routes, workflow validation and approvals,
-scheduling, permissions, tool calls, and run state. The agents provide model
+scheduling, permissions, tool calls, and run state. Model calls provide
 judgment at the points shown above. The workflow runner can complete a run with
 zero model calls if the approved workflow only uses deterministic steps or
 skips its model steps.
@@ -108,9 +108,9 @@ skips its model steps.
   external agent using the skill or MCP can also prepare a draft from the same
   planning brief. Both paths use the same validation for workflows and reusable tool proposals.
   Core keeps proposed tools in the draft until the user approves registration.
-- **Run a model step.** The runtime agent is currently a bounded model call
-  inside the workflow runner. A step can name a provider account or use the
-  service's default runtime route. Explicit routes can cross provider types
+- **Run a model step.** The workflow runner makes a bounded model call.
+  A step can name a provider account or use the service's default runtime
+  route. Explicit routes can cross provider types
   and run in order until a provider responds. Retryable provider failures,
   such as rate limits or an unavailable service, advance to the next target.
   Cancellation and request rejection stop the call. The runner validates the
@@ -121,7 +121,7 @@ skips its model steps.
   answered. The routing planner is called during initialization. Scheduled runs
   use the saved order.
 
-### Planned task-aware routing and runtime subagents
+### Planned task-aware routing and workflow subagents
 
 1. **Give routing decisions better evidence.** Describe the requirements of
    workflow planning, routine runtime steps, and complex runtime judgments
@@ -141,13 +141,13 @@ skips its model steps.
    it and there is a checkable signal, such as missing supporting evidence.
    Schema validation establishes that a response has the required shape.
    Task-specific checks establish whether it meets the step's requirements.
-3. **Expand declared subagent work at runtime.** An approved workflow can
+3. **Run declared child tasks with workflow subagents.** An approved workflow can
    declare an input-driven split, such as analyzing review comments separately
    by module, and how to combine the results. The runner starts the required
    number of child tasks within the declared fan-out, time, and cost limits.
-   Each child gets its assigned inputs, declared permissions, and an output
-   schema. The runner owns tool authorization and validates child results
-   before aggregation. An initial implementation can use read-only child
+   Each workflow subagent gets its child task's inputs, declared permissions,
+   and output schema. The runner owns tool authorization and validates child
+   results before aggregation. An initial implementation can use read-only child
    tasks and record the selected model and outcome for each child. General
    runtime delegation remains a separate design decision.
 
@@ -170,7 +170,7 @@ A saved workflow is versioned. Each version describes:
 - The permissions its code needs: network hosts, file paths, and integrations whose credentials it uses.
 - Actions that can write data or send notifications, and the authorizations those actions require.
 
-## Agent capabilities and the Core catalog
+## Model roles and the Core catalog
 
 Core combines built-in operations, registered integrations, and reusable
 tools into the operation catalog. Skills are versioned resources exposed
@@ -180,11 +180,12 @@ effects. Installing either makes it available for discovery according to the
 role. A workflow's reviewed dependencies and step permissions govern what it
 can execute.
 
-| Role | What the agent sees | What it can call or change |
+| Role | What it receives | What it can return, call, or change |
 | --- | --- | --- |
 | Model routing planner agent | Candidate provider and model metadata, plus built-in guidance about each role's needs. | Today Core discovers the inventory and supplies it as input to a structured model call. A planned lookup can provide model profiles, fixture results, and official-source evidence keyed by public model ID. Core validates and saves the proposal. |
 | Workflow planner agent | Operation names and versions, schemas, effects, sources, relevant skill resources, and the current workflow on edits. Registered MCP operations appear as candidates. | The service-side planner can ask Core to probe a candidate, ask the user to resolve a dependency, or return a workflow and optional reusable tools. An external planning client can use Sagitta's CLI or MCP to read the brief, submit or validate a draft, and request a trial through Core. A draft can reference an operation or ask the user to set up a missing dependency. |
-| Runtime agent | The current model step's instructions, resolved inputs, and output schema. | The current model step returns a structured result. The runner invokes registered tools and MCP operations through workflow steps or declared code permissions. A planned runtime subagent can receive a small tool set and pinned skill resources specific to its approved child task. |
+| Model step | Step instructions, resolved inputs, and an output schema. | Returns a structured result. The runner invokes registered tools and MCP operations through workflow steps or declared code permissions. |
+| Workflow subagent (planned) | The approved child task's inputs, output schema, and any pinned skill resources, scoped by the child task's declared permissions. | Returns a child task result and can use the tools authorized for that child task through the runner. |
 
 ### Discover, propose, and execute
 
@@ -207,7 +208,7 @@ can execute.
    its dependencies. It invokes an operation named by the step, or checks
    a code step's declared permissions before invoking an operation on its
    behalf. Core looks up credentials for the integration. Model steps receive
-   the inputs resolved for that step. Future subagents will inherit this
+   the inputs resolved for that step. Workflow subagents will inherit this
    boundary from their child task declarations, with tool calls mediated by
    the runner.
 
@@ -226,8 +227,8 @@ The approved workflow owns the selection and data flow on subsequent runs.
 For example, the Planner can discover a write-capable MCP operation and
 propose it in a draft. The review shows the write. After approval, the
 runner can invoke it in the step that declares it. A separate read-only
-subagent would have access only to the review comments and files declared
-for its own child task.
+workflow subagent would have access only to the review comments and files
+declared for its own child task.
 
 ## Trust and authorization
 

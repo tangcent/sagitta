@@ -275,7 +275,7 @@ acceptance remain open.
 
 The priority is the complete core workflow lifecycle across entry points.
 Model profiles and evaluation are follow-on work to improve routing.
-See [the routing architecture](architecture.md#planned-task-aware-routing-and-runtime-subagents)
+See [the routing architecture](architecture.md#planned-task-aware-routing-and-workflow-subagents)
 for the role boundaries.
 
 **6. Model profiles and evaluation**
@@ -315,7 +315,7 @@ for the role boundaries.
   escalates only when declared. Logs show the selected model, route, and
   reason. Previously approved workflows preserve their routing behavior.
 
-**8. Bounded Runtime subagents**
+**8. Bounded workflow subagents**
 
 - Start with one review workflow where independent items need separate
   judgments. Let the workflow declare the split, allowed read operations
