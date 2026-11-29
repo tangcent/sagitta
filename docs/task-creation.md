@@ -11,6 +11,15 @@ A request can start in the desktop app, at the CLI, or in an agent conversation.
 5. **Generate the workflow.** Sagitta writes code for steps that need it and can propose reusable operations as tools for this workflow and future tasks.
 6. **Review and register.** The user inspects the generated code, the permissions and write actions it needs, and any proposed reusable tools, and can test-run it. Registering approves that version, as described in [Trust and authorization](architecture.md#trust-and-authorization). The core then schedules it and stores its execution history.
 
+The planner first distinguishes what starts the task from what the workflow
+does. It uses a manual trigger for on-demand work, cron for a recurring
+schedule, or `at` for a single future date and time. For an external change,
+it probes available read capabilities for a bounded `poll`, or chooses a
+`listener` when a local producer can deliver the events. When immediate
+delivery is requested and only a poll is possible, the planner explains the
+delay and offers the choice before saving. See the [trigger
+architecture](architecture.md#manage-triggers-and-runs).
+
 Provider sign-in takes place through the service's own authorization flow. The agent needs the action to present and the resulting connection status. The core or the underlying integration handles credentials.
 
 ## Draft responses

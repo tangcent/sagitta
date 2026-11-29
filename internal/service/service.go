@@ -8,7 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/tangcent/sagitta/internal/planner"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/tangcent/sagitta/internal/core"
+	"github.com/tangcent/sagitta/internal/planner"
 	"github.com/tangcent/sagitta/internal/tools"
 	"github.com/tangcent/sagitta/internal/workflow"
 )
@@ -74,6 +75,7 @@ func Handler(c *core.Core) http.Handler {
 	mux.HandleFunc("POST /v1/tasks/{ref}/pause", h.pause)
 	mux.HandleFunc("POST /v1/tasks/{ref}/resume", h.resume)
 	mux.HandleFunc("POST /v1/tasks/{ref}/run", h.runNow)
+	mux.HandleFunc("POST /v1/tasks/{ref}/events", h.receiveEvent)
 	mux.HandleFunc("GET /v1/runs", h.listRuns)
 	mux.HandleFunc("GET /v1/runs/{id}", h.getRun)
 	mux.HandleFunc("POST /v1/runs/{id}/cancel", h.cancelRun)
@@ -291,6 +293,24 @@ func (h *handler) runNow(w http.ResponseWriter, r *http.Request) {
 		run, err = h.c.WaitRun(ctx, run.ID)
 	}
 	write(w, run, err)
+}
+
+// EventRequest is the private socket contract for a local event producer.
+type EventRequest struct {
+	Source string             `json:"source"`
+	Item   workflow.EventItem `json:"item"`
+}
+
+func (h *handler) receiveEvent(w http.ResponseWriter, r *http.Request) {
+	var req EventRequest
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
+	dec.DisallowUnknownFields()
+	if dec.Decode(&req) != nil || dec.Decode(new(any)) != io.EOF {
+		write(w, nil, &core.Error{Code: core.CodeInvalid, Message: "expected one event JSON object within 1 MiB"})
+		return
+	}
+	receipt, err := h.c.ReceiveEvent(r.PathValue("ref"), req.Source, req.Item)
+	write(w, receipt, err)
 }
 
 func (h *handler) listRuns(w http.ResponseWriter, r *http.Request) {

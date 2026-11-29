@@ -1,16 +1,16 @@
 # Sagitta implementation plan
 
-Sagitta has started stage 5 while the remaining stage 4 work continues. The first milestone is a macOS CLI that turns a natural-language request into a reviewable workflow, saves an approved version, and runs it on schedule after the CLI exits. The runner measures model calls and token usage so we can verify the benefit of planning up front.
+Sagitta runs approved workflows on macOS through a background service. The CLI, Web dashboard, and agent entry points share Core. A trigger starts each run of an approved workflow. The workflow handles deterministic work with fixed operations or code. A model runs only when the workflow reaches a declared model step.
 
 ## Current status
 
-Stages 1 through 3 are implemented. Model steps have been checked against the live DeepSeek API: the first workflow's ambiguous comment was summarized in one call (184 input, 35 output tokens), and the next run made none. The Claude provider has been checked only against a local stand-in.
+The macOS service, draft and approval flow, and versioned tool catalog are implemented. The dashboard supports editing, reviewing, testing, and approving workflows. Provider initialization supplies independent Planner and Runtime orders. Core supports on-demand, recurring, one-time, polling, and listener triggers through a shared event intake path. The current priority is to make every entry point usable for the core workflow lifecycle. See [Entry-point readiness](#entry-point-readiness) for the next work and its acceptance criteria.
 
 **Stage 1 — runtime and task management**
 
 - Workflow JSON format with typed operation inputs and outputs, references to earlier results, conditions, pinned operation versions and explicit model steps whose output is checked against a JSON Schema subset ([internal/workflow](../internal/workflow)).
 - SQLite storage with migrations, a service on a Unix socket in a private directory, and CLI commands to review, create, list, show, edit, pause, resume, delete, run now, cancel and inspect history.
-- Cron triggers with a time zone, one catch-up run or a recorded skip for missed triggers, recorded overlap skips, and runs left unfinished by a stopped service marked interrupted without replay.
+- Cron and one-time timers support one catch-up run or a recorded skip for missed triggers and record overlap skips. Runs left unfinished by a stopped service are marked interrupted without replay. Polling and listener acceptance is recorded below.
 - `sagitta service install` runs the service as a per-user launch agent. Checked on macOS: after the CLI exited, the agent ran the first workflow on schedule, and launchd restarted it after its process was killed.
 
 **Stage 2 — natural-language planning**
@@ -38,7 +38,7 @@ Decisions made while implementing:
 **Stage 3 — generated code and reusable tools (done)**
 
 - The isolated code runtime is in place ([internal/coderun](../internal/coderun)), and workflows can use it through `code` steps: JavaScript with an output schema and a permission list. Validation parses the code without running it and checks that its permitted operations exist at a pinned version. Review shows each code step's full source, what it may reach, and an effect that is the strongest its permissions allow. The approval covers the source and permissions together, so changing either needs a new approval. Runs record every host call, refused ones marked, and the code's console output. The planning guide describes code steps, so agent sessions and the service planner can write them.
-- Reusable tools are in place ([internal/tools](../internal/tools)). A tool is approved, versioned code with typed inputs, an output schema and its own permissions. Each version is immutable and appears in the operation catalog as `name@version`, so workflows pin it, `ops list` and `tool list|show` show it, and later drafts find it in the brief. An agent session can propose new tools with the workflow that first uses them (`draft submit --tool`). Review shows each new tool's code and permissions, and registering the draft publishes the tools and approves them with the workflow. `tool create` publishes one directly.
+- Reusable tools are in place ([internal/tools](../internal/tools)). A tool is approved, versioned code with typed inputs, an output schema and its own permissions. Each version is immutable and appears in the operation catalog as `name@version`, so workflows pin it, `ops list` and `tool list|show` show it, and later drafts find it in the brief. Both the service planner and an external agent can propose tools with the workflow that uses them. External clients submit them with `draft submit --tool`. Core validates them with the workflow. Review shows each proposed tool's code, permissions, and effects. Registering the approved draft publishes the tools it uses. `tool create` publishes one directly.
 - Tests verify the stage 3 criterion for tools: one workflow creates a tool, another reuses that version, and after a second version is published a schedule-only edit keeps the first version pin and its approval.
 - The CI-polling and merge example is in [examples/ci-merge](../examples/ci-merge): two tools, `github.pr_status` (read) and `github.merge` (write), and a workflow that polls a pull request every five minutes and merges it once every check passes on its current head commit. Tests run it against a fake GitHub ([internal/testutil/fakegithub.go](../internal/testutil/fakegithub.go)): it waits while checks are missing or running, reports a failing commit once rather than on every poll, does not merge when the head moves between reading the checks and merging, merges at the checked commit once the new head passes, does nothing after merging, and fails the run without merging or changing state when GitHub returns an error. No run makes a model call.
 - A code step is JavaScript that defines `main(input)` and returns a JSON object. It runs in a separate worker process, which is the `sagitta` binary itself. The code's only way out is through host calls that the service checks against the step's declared permissions: `sagitta.fetch` reaches only the declared HTTPS hosts, redirects included; `sagitta.readFile` reads only within the declared paths, after resolving `..` and symlinks; `sagitta.op` calls only the declared registered operations. A refused call throws in the code, and every call, refused or not, is recorded with the step.
@@ -56,7 +56,6 @@ Decisions made while implementing:
 - Publishing content identical to the latest version returns that version instead of adding a copy. A draft whose proposed tool would get a different version at registration, because someone published that name meanwhile, is refused and goes back to review.
 - Tool names are `group.name` and cannot reuse a built-in operation's name. `safe_to_repeat` cannot be set on a tool that writes.
 - A tool's host calls are recorded with the workflow step that called it.
-- Only agent sessions propose tools for now; the service planner's reply has no place for them.
 - Code steps time out after 30 seconds unless `timeout_seconds` says otherwise, shorter than the 5 minutes for operation steps, because generated code should not wait long.
 - The merge tool sends the head commit whose checks it saw pass, so GitHub refuses the merge if anything was pushed since. The refusal is reported as an unmerged result, not a failed run, and the next poll checks the new head. Without that guard, the test merges a commit whose checks never ran.
 - Failing checks are remembered per head commit, so each failing commit is reported once.
@@ -72,12 +71,12 @@ Decisions made while implementing:
 - The agent entry points are in place. `sagitta mcp` is a stdio MCP server ([internal/mcp](../internal/mcp)) whose tools cover the draft loop (`draft_create`, `draft_brief`, `draft_submit`, `draft_answer`, `draft_recheck`, `draft_test`, `draft_register`, `draft_show`), connections, tasks and runs. Each tool call runs the CLI with `--json` and returns its output as the tool's structured result. The Sagitta skill ([skills/sagitta/SKILL.md](../skills/sagitta/SKILL.md)) tells an agent how to drive the same loop with the CLI directly. `sagitta install skills` writes the skill into an agent client's skills folder, and `sagitta install mcp` prints the commands that add the server to Claude Code and Codex.
 - A test checks the stage 4 exit criterion with the real binary and service against the fake GitHub ([cmd/sagitta/agents_test.go](../cmd/sagitta/agents_test.go)). Over MCP, the agent plans a draft and gets a `sign_in` action. The user signs in with the CLI, and the agent rechecks and registers the same draft, whose run merges the pull request. The user then signs out, and the same loop runs again through the CLI the way the skill describes. On both paths a recheck with an old revision is refused with `stale_revision` and the current draft. The token never appears in the run record or the service log.
 - Outbound MCP tools are in place ([internal/mcpclient](../internal/mcpclient), [internal/mcptools](../internal/mcptools)). `sagitta mcp-server add <name> [--env NAME=keychain:SERVICE] -- <command> [args...]` starts a stdio MCP server, lists its tools and registers them as server version 1. Each tool becomes the operation `mcp.<server>.<tool>@<version>`, so workflows pin it and drafts find it in the brief. `mcp-server review` shows the tools without registering anything. `refresh` adds a version when the server's tools changed, `remove` takes the server out of the catalog, and `list|show` display servers.
-- Review marks each MCP step as starting that server, with its command, as the user and outside the code sandbox. It also shows the server's own read-only or destructive claim for the tool. A tool counts as a read only when the server claims read-only; otherwise it counts as a write.
+- Review marks each MCP step as starting that server, with its command, as the user and outside the code sandbox. It also shows the server's own read-only or destructive claim for the tool. Core accounts for possible writes from every unsandboxed MCP operation in workflow review and run records. A draft test needs explicit approval for the reviewed revision before it can invoke one. The planning brief shows operation metadata and omits launch commands and revoked operations.
 - Each call starts the server, checks that the tool is still exactly the definition that was approved, calls it, and stops the server. A changed or missing tool, a tool error and a removed server each fail the run with the reason and the command that fixes it, before the tool is called. Tasks keep their pinned version after a refresh, so they run again only once they are edited and approved against the new version.
 - Tests run a fake MCP server against the core. They cover review without registration, the server's environment, outputs from structured and text results, a server that changes a tool after approval, a refresh that keeps the pin, a tool error, the brief's catalog, and removal.
 - Install and choose actions are in place ([internal/catalog](../internal/catalog), [internal/core/prereqs.go](../internal/core/prereqs.go)). A curated catalog lists MCP servers Sagitta can offer: Fetch, Git and Time so far, each a PyPI package pinned to one release. The brief lists them as `installable`. When a task needs one, the agent session asks with `draft require <draft> --capability web --reason "..."`. One match returns an `install` action; several return a `choose` action whose `candidates` the user picks from with `draft decide --choose`, or turns down with `--decline`. The install action shows two ways to install: only for Sagitta, in a virtual environment under Sagitta's data folder, or system-wide with pipx. `draft recheck` looks for the program, registers it as an MCP server approved by the draft, and returns the draft to `plan` with the new tools in the catalog. Declining also returns to `plan`, with a note that the capability is not available.
 - Tests cover the loop with a fake catalog whose installs start a fake MCP server: an unknown capability, the choice, a stale and an invalid decision, recheck before and after the install, the brief, a capability already installed, registering and running a workflow that uses the new tool, and declining. The end-to-end test asks for Fetch over MCP and declines it.
-- CLI integrations are in place ([internal/cliint](../internal/cliint)). A curated list of command-line programs, which has the GitHub CLI so far, adds fixed operations to the catalog: `cli.gh.pr_list`, `pr_checks`, `pr_merge` (only at a given head commit) and `api_get` (one REST GET). Sagitta owns each operation's argument template. Every input becomes one argument in `--flag=value` form and is checked first, so no input can become a flag, another command or shell text. The program uses its own sign-in, so Sagitta holds no GitHub token for these steps.
+- CLI integrations are in place ([internal/cliint](../internal/cliint)). The GitHub CLI offers versioned PR operations and a general read-only command operation. The planner can choose argument lists for PR search or REST GET. Core validates the command family and arguments and runs the program directly. The program uses its own sign-in. Existing workflows keep their pinned operation versions.
 - Review marks each such step as running the program as the user, outside the code sandbox, with its own sign-in, and shows the argument template. A workflow that uses one waits in `sign_in` until the program is installed and signed in, checked from the service with the program's own status command (`gh auth status`). The action gives the install and sign-in commands, and `draft recheck` continues the same draft. `sagitta cli list|check` shows each program, where the service found it, its version and whether it is signed in.
 - Tests run a fake `gh` through the loop: the catalog, review, waiting for the sign-in, a recheck that keeps the revision, registration, a run that lists, checks and merges at the head commit, pending checks that skip the merge, and a run after sign-out that fails with gh's reason. They also check that gh gets none of the service's environment, and that no input can become a flag. The end-to-end test checks `cli list|check` against the real service.
 - Installed skill resources are in place ([internal/skills](../internal/skills), [internal/core/skills.go](../internal/core/skills.go)). `sagitta skill add <folder>` reads a skill folder (a `SKILL.md` with a name and description in its front matter, plus companion files) and stores a copy of its text files as version 1 of that skill. Adding the folder again stores a new version only if its files changed. `skill list --available` lists the skills installed for Claude Code, Codex and other agents that use `~/.agents/skills`, and says which are stored and whether the folder changed since. `skill review` shows what would be stored, `skill show <name>[@version] [--file <path>]` shows a version or prints one stored file, and `skill remove` takes a skill out of planning.
@@ -101,10 +100,10 @@ Decisions made while implementing:
 - The server starts for each call rather than staying up. That costs a process start per call but leaves nothing running between runs and needs no lifecycle management. A long-lived server can come later if start-up cost matters.
 - Adding a server is the approval to run it. Sagitta cannot sandbox it, because servers are ordinary programs that need their own network and files; review says so plainly instead.
 - Sagitta never downloads or installs anything itself. The install action shows the commands, and the user runs them or approves the agent running them; recheck only verifies the program and registers it. Catalog versions are pinned to releases at least two weeks old when the entry was added.
-- Only drafts planned by an agent session can require a capability for now. The service planner has no tool to ask for one yet, so its drafts plan with what is installed.
+- External planners can request curated installation actions. The service planner inspects capability metadata, asks Core for bounded probes and presents setup choices in the same draft. Core can read stored skill instructions, verify a pinned MCP tool declaration, check connection and CLI sign-in, and try a read-only CLI query without forwarding the JSON records to the planner. MCP tool calls go through workflow review and trial.
 - Rechecking an install whose program is still missing does not change the draft's revision, for the same reason as connections.
 - Registering the installed server is approved by the draft that asked for it: the user saw the package and its commands in the install action, and review still shows each MCP step before the workflow can run.
-- CLI integrations are curated operations with fixed argument templates rather than arbitrary commands. A template can be checked and reviewed once, and its inputs can be held to plain values. Running any command a planner writes would put shell text beyond what review can judge.
+- The planner selects commands and arguments from the catalog. Core validates read-only CLI arguments against the adapter's supported command families. A workflow can compute arguments with code, and review shows the code and its permitted operation. The runner starts the program directly with separate arguments.
 - The service finds a program on its own PATH and then in the usual install folders (`/opt/homebrew/bin`, `/usr/local/bin`, `~/.local/bin`, `~/bin`), because a launch agent's PATH has only the system folders. It looks again on every call and does not pin the program's version. The program is the user's own installation and updates on its own, and Sagitta pins its argument templates, which are versioned with the operation.
 - A program gets `HOME`, `USER`, `LOGNAME`, `LANG`, `TMPDIR` and a `PATH`, plus variables that turn off prompts, update checks and color. A `GH_TOKEN` or model API key in the service's environment never reaches it, so it uses its own sign-in. The sign-in check reads only the exit status of `gh auth status`, because its output can show part of the token.
 - A program's sign-in is a `sign_in` need like a connection's, with `not_installed` or `signed_out` as its status. Agents handle both with the same action and recheck.
@@ -123,14 +122,44 @@ Decisions made while implementing:
 
 - Browser controls can pause or resume a schedule, start the current approved version manually, and request cancellation of an active run. Mutations use authenticated, same-origin POST requests.
 
-- Browser workflow editing reuses the draft path instead of a separate write path. The dashboard starts a draft from plain words, which the configured service planner turns into a workflow; an edit prefills the approved task's current definition. When planning needs a fact, the draft page shows the question and an answer form continues the same draft through `AnswerDraft`, so a browser user can finish without the CLI. The draft renders the definition as a server-side SVG diagram using go-mermaid, with arrows for `$ref` inputs and `when` conditions and links from each node to its step editor; the raw JSON stays in a collapsed panel. Step-level editing changes IDs, input keys and raw JSON values, conditions and timeouts, and can add, remove or reorder steps: row actions only reshape the form, while Save steps submits the rebuilt definition through `SubmitDraft`. Model instructions, code source and permissions stay in the JSON editor so the approval covers them unchanged. The page shows the same review of steps, effects, code and dependencies as the CLI, tests from empty state, and registers the reviewed version. Every mutation carries the last seen revision, so a stale form cannot overwrite a newer draft. A test blocks external writes unless the user explicitly allows them, and registration approves exactly the definition on screen. No browser JavaScript is added, so the loopback dashboard keeps its strict content security policy.
+- Browser workflow editing reuses the draft path instead of a separate write path. The dashboard starts a draft from plain words, which the configured service planner turns into a workflow; an edit prefills the approved task's current definition. When planning needs a fact, the draft page shows the question and an answer form continues the same draft through `AnswerDraft`, so a browser user can finish without the CLI. The draft renders a server-side workflow graph in runner order. It shows when a step can be skipped, groups input references inside each step, and links to each step editor. The raw JSON stays in a collapsed panel. Step-level editing changes IDs, input keys and raw JSON values, conditions and timeouts, and can add, remove or reorder steps: row actions only reshape the form, while Save steps submits the rebuilt definition through `SubmitDraft`. Model instructions, code source and permissions stay in the JSON editor so the approval covers them unchanged. The page shows the same review of steps, effects, code and dependencies as the CLI, tests from empty state, and registers the reviewed version. Every mutation carries the last seen revision, so a stale form cannot overwrite a newer draft. A test blocks external writes unless the user explicitly allows them, and registration approves exactly the definition on screen. No browser JavaScript is added, so the loopback dashboard keeps its strict content security policy.
 
 - Release packaging builds Apple Silicon and Intel archives and a shell installer. The installer registers the per-user service and supports `--with skills,mcp` for agent setup. An isolated smoke test covers installation, upgrade with run history intact, and rollback after a failed service registration. [v0.1.0](https://github.com/tangcent/sagitta/releases/tag/v0.1.0) is the first macOS release.
-- Tool catalog management and the native desktop app remain planned.
+- Web first-run guidance shipped in [#29](https://github.com/tangcent/sagitta/pull/29). When the Planner is missing, the dashboard keeps the original request and draft and offers a planning retry after setup. Review shows Runtime setup guidance before a trial. Fixed steps can still run when the workflow skips all model steps. The next Web first-run slice adds in-browser discovery, route preview and apply, followed by replanning and a browser trial on the same draft. Account sign-in or credential provisioning may still be needed outside Sagitta.
+- Web tool catalog management, provider management beyond first-run setup, and the native desktop app remain planned.
+
+## Core trigger delivery and acceptance
+
+The trigger source detects an occurrence, the Core task manager binds it to
+an approved workflow version and claims the run, and the runner executes the
+workflow. Manual requests, cron, one-time schedules, polling, and listeners
+use the same intake path. SQLite persists trigger state and run history.
+See [trigger architecture](architecture.md#manage-triggers-and-runs).
+
+| Capability | Acceptance result |
+| --- | --- |
+| Manual, cron, and one-time `at` | Existing manual and cron cases passed. An isolated service tested on-time `at`, missed-time catch-up, and a recorded skip. The one-time schedule did not fire twice after restart. Manual runs leave the pending timer intact. |
+| Native `poll` | Codex Planner probed a fixture-backed GitHub CLI and selected a read-only poll. Checks without changes created zero runs. A new PR after restart created one run with zero runtime model calls. A second restart and repeated checks did not create another run. Automated tests cover persisted cursors and retry after timeout. |
+| GitHub webhook listener | A real draft PR in a dedicated private test repository sent a signed `pull_request.opened` delivery. Codex Planner selected the repository-scoped listener advertised by the running bridge. The first delivery returned HTTP 204 and created one run that logged the PR number, title, and URL with zero runtime model calls. GitHub redelivery and another redelivery after service restart both returned HTTP 204. The run count remained one. The temporary test webhook and HTTPS tunnel were shut down after acceptance. |
+
+The service planner separates the trigger from the work, probes available
+capabilities when needed, and matches a listener to the event and scope
+advertised in its source catalog. It can choose a bounded poll when a
+read-only source fits the request. The runner receives accepted items as
+`trigger_event.items`. Fixed checks and fixed workflow steps make zero
+runtime model calls.
+
+The GitHub bridge currently handles newly opened PRs for one configured
+repository. It exposes a dedicated loopback endpoint for an external HTTPS
+proxy or tunnel. The CLI also accepts listener events from local producers.
+See [bridge setup and redelivery](task-management.md#receive-github-pr-webhooks).
 
 ## Provider initialization and agent roles
 
-Run `sagitta provider init` to preview first-time setup and add `--apply` to save it.
+Provider discovery and independent routes shipped in [#30](https://github.com/tangcent/sagitta/pull/30).
+Run `sagitta provider init` to preview first-time setup and add `--apply` to
+save it. Apply uses the latest preview while it is fresh and provider
+settings still match.
 Setup discovers signed-in local clients and queries supported model
 catalogs using the user's existing access. The inventory distinguishes sign-in,
 model availability, and structured output support. Claude execution uses the
@@ -154,20 +183,20 @@ reports the problem and the existing settings remain usable.
 Existing providers can retain their credentials and default roles. Explicit
 routes name the provider account and model for each candidate and can cross
 provider types. Requests naming a provider in the workflow retain that choice.
-The runner follows the saved order on retryable provider failures. Each role
-records which provider and model answered, and refuses to switch providers on
-cancellation or a rejected request.
+Planner and Runtime calls follow their saved orders on retryable provider
+failures and stop on cancellation or request rejection. Initialization can
+try another bootstrap account if one rejects its route proposal request. The
+result records the provider and model that answered.
 
-Initial acceptance uses Claude and Codex to verify model discovery, two distinct
-orders, a primary and fallback for each role, and structured output from both.
-The first-time command keeps routing proposals inspectable before applying them
-to an existing installation.
+Acceptance covered model discovery, distinct orders, structured output, and
+failover with live Codex and DeepSeek. A separate run paired live Codex with a
+Claude API fixture and covered failover in both directions. Live Claude API
+acceptance is pending credentials.
 
 The planning brief projects registered operations and pinned skill resources
-from Core's catalog. Both service and external planners can propose workflow
-and reusable tool changes in a draft. Core validates the same proposal for
-both, keeps new tools private to the draft, and exposes its permissions and
-effects in review. The runner starts from an approved workflow and resolves a
+from Core's catalog. Both service and external planners use the same validation
+for workflows and reusable tool proposals. Core scopes proposed tools to the
+draft and its trial until the user approves registration. The runner starts from an approved workflow and resolves a
 runtime provider only when a model step is reached. Acceptance covers an
 explicit review request completing without a runtime provider and an ambiguous
 comment reaching the model step with only its declared inputs.
@@ -195,19 +224,135 @@ Start with a registered, read-only fixture source. Use the same workflow to veri
 | 4. Integrations and agent entry points | Implement registered outbound MCP tools, selected CLI integrations and support for installed skill resources. When a capability or connection is missing, return a structured install, choice or sign-in action. Start discovery with a small curated catalog. Add provider detection through supported local client interfaces and verify unattended-use support separately. Publish the Sagitta skill and stdio MCP server. Both invoke the CLI and return the same draft actions. | A compatible agent receives a prerequisite action, the user completes it, and the agent resumes the same draft through either integration. A stale decision cannot overwrite a newer revision. |
 | 5. Web, desktop, and installation | Add a loopback Web dashboard started from the CLI, with task CRUD, scheduling controls, active run cancellation, history, and all tool catalogs. Reuse the core's review and registration operations. Add browser sessions and release packaging. Build the desktop app on the same core. | A standalone CLI installation registers the service. CLI, Web, desktop, and agent clients see the same task state, approved versions, and history. The service keeps running after clients close. |
 
+## Entry-point readiness
+
+Start from a clean installation and from an upgrade. Use the same
+review-request task to verify the core lifecycle across supported entry
+points. Create or continue a draft, resolve setup issues, review effects,
+trial the workflow, approve it, and find the approved version and run
+history. Show the current task or draft ID, the reason an action is
+blocked, and the next action where it can be taken. A handoff must retain
+the draft ID and use its latest revision when the user resumes from another client.
+
+| Entry point | Acceptance |
+| --- | --- |
+| Installer and CLI | Install and connect to the service from a clean environment. Discover providers, preview and apply routes, then complete the draft lifecycle from documented commands. Inspect, run, pause, resume, and cancel a task through the CLI. Upgrading preserves tasks, approvals, schedules, and history. |
+| Web dashboard | Open the dashboard from a clean install. Complete provider setup, resume the original natural-language draft, review permissions and tool proposals, trial and approve, and find and manage the task and its runs. Verify that missing dependencies and stale revisions give a usable next action. A first-run Web acceptance run covers discovery, preview, apply, replanning and trial in the dashboard with a discoverable account. |
+| Agent skill | Install and load the skill in Codex and Claude Code. Use its CLI instructions to complete a draft, handle a missing prerequisite, and inspect the ensuing run. Show the exact workflow and effects before asking for approval. Test the instructions in a real agent session as well as the CLI calls they describe. |
+| Sagitta MCP server | Register the server in Codex and Claude Code, discover its tools, and complete a draft and run inspection. Cover missing prerequisites, stale revisions, and explicit approval for trials with external effects. Fill gaps that interrupt the core lifecycle, including detailed task and run inspection. |
+| Native desktop app | Deliver a minimal entry point on the same Core. First launch attaches to or sets up the background service. Users can open the shared Web workflow surface from the app, find their tasks, and return after relaunch. Closing the app leaves scheduled runs active. The app is planned and acceptance begins when this entry point is available. |
+
+For shared-state acceptance, create and review a draft in one client,
+inspect the same approved version from another, and close the clients
+before the scheduled trigger. Reopen a client and confirm it can find
+the same task and completed run. Check that a stale draft revision
+cannot change a newer definition and that a trial cannot produce an
+external write without explicit confirmation for the reviewed revision.
+Use an isolated service and fixture data for these checks.
+
+On the merged #30 build, automated tests and the isolated macOS package
+smoke test passed. A cross-client smoke test submitted a draft over MCP,
+registered it over the dashboard's HTTP surface, closed both clients,
+and found the scheduled result through the CLI with zero model calls.
+Interactive Skill and MCP runs in real agent hosts and native desktop
+acceptance remain open.
+
+### Next implementation slice
+
+1. Use the isolated lifecycle check as the baseline for entry-point
+   acceptance. Record interactive checks separately from automated CLI,
+   Web handler, package, and MCP protocol checks.
+2. Finish in-browser provider discovery and route application, then
+   verify live-account setup and missing-account recovery. From a clean
+   state, resume the original draft and trial a fixed workflow with zero
+   runtime model calls.
+3. Address blocking Skill and MCP gaps, starting with clear next actions
+   and detailed run inspection. Repeat acceptance in the actual hosts.
+   Then validate the minimal desktop entry point against the same shared
+   state and background execution checks.
+
+## Later routing milestones
+
+The priority is the complete core workflow lifecycle across entry points.
+Model profiles and evaluation are follow-on work to improve routing.
+See [the routing architecture](architecture.md#planned-task-aware-routing-and-runtime-subagents)
+for the role boundaries.
+
+**6. Model profiles and evaluation**
+
+- Keep account discovery as the source of truth for which exact model IDs
+  can be used. Add model profiles keyed by provider type and exact model ID.
+  Record capability and lifecycle claims, pricing or allowance by access
+  method when documented, source, and date checked. Represent unknown and
+  stale facts explicitly. When a refresh is needed, a bounded lookup can
+  retrieve official sources using public model IDs. Core keeps account
+  details, credentials, and task inputs out of lookup requests.
+- Create versioned fixtures for workflow planning, structured extraction,
+  and ambiguous review judgments. Define scoring before running the
+  comparison. Measure workflow validity and permission fit, first-pass
+  schema validity, task accuracy, latency, and reported token usage. Report
+  price estimates only when both pricing and usage are known.
+- **Acceptance.** A documented local command compares eligible models on
+  the same fixtures and produces an inspectable report with model IDs,
+  fixture version, scores, and usage. Offline checks cover current, stale,
+  and missing profiles and confirm a profile cannot introduce a model
+  unavailable to the account. Trial with the available live providers and
+  label fixture-based provider runs separately. Route recommendations cite
+  the evidence they used and retain the existing route if evidence or
+  validation is insufficient.
+
+**7. Model routing by step requirements**
+
+- Let a workflow declare the capability a model step needs. The runner
+  maps that requirement to an ordered list of eligible account and model
+  pairs. Keep explicit provider choices and preserve current default
+  routes for workflows that omit the requirement. A retryable provider
+  failure can advance down that order. Quality escalation requires a
+  condition the approved workflow allows and the runner can check.
+- **Acceptance.** A single fixture workflow reaches two model steps with
+  different requirements and selects the expected routes. An unavailable
+  target follows the approved fallback order. A failed quality check
+  escalates only when declared. Logs show the selected model, route, and
+  reason. Previously approved workflows preserve their routing behavior.
+
+**8. Bounded Runtime subagents**
+
+- Start with one review workflow where independent items need separate
+  judgments. Let the workflow declare the split, allowed read operations
+  and pinned skill resources, a per-child output schema, bounds on child
+  count and concurrency, and time and model-call budgets. Cap tokens
+  where supported and account for them when reported. Core scopes and
+  mediates child tool calls. Fixed code validates and aggregates outputs,
+  then the workflow controls any approved write.
+- **Acceptance.** A fixture with independent review items produces a
+  validated aggregate with a per-child record of inputs, selected model,
+  usage when reported, and outcome. Undeclared tools and writes are denied.
+  Exhausted budgets and cancellation stop new child work. The workflow
+  handles partial failures according to its declared policy without
+  committing incomplete task state or triggering dependent writes.
+
+### Regression gate for entry-point and routing work
+
+Run the review-request fixture covering an empty source, explicit
+requests, and a quiet rerun. These paths must succeed with no Runtime
+provider configured and record zero model calls. When an ambiguous
+comment reaches the model step, verify that only the prompt, resolved
+declared inputs, and output schema reach the model. New routes and
+subagents apply only to steps the workflow actually reaches.
+
 ## Runtime behavior to verify
 
 - Store approvals against the runnable content. Code, action or permission changes require a new approval. A schedule-only edit keeps the existing approval. Active runs keep the version they started with.
-- Claim scheduled executions in a transaction. Skip overlaps and record them. Support one catch-up run after downtime by default and an option to skip missed triggers. Check time-zone behavior and restart recovery. Mark unfinished runs interrupted on restart and avoid automatically replaying an action whose effect may already have occurred.
+- Claim scheduled executions in a transaction. Record timer overlap skips and handle missed timers according to policy. Persist source cursors, received IDs, and run claims together. Empty polls create no runs. A duplicate listener delivery after restart creates no new run. Events received during an active run are queued; a run that fails before any write step returns its events to the queue, up to three attempts. Mark unfinished runs interrupted and avoid replaying actions whose effects may already have occurred.
 - Commit task state changes on success. For external writes, use integration idempotency where available and retry only operations known to be safe to repeat. A cancellation prevents later steps and should report whether an external action had already begun.
 - Validate model-step output before passing it downstream. Retry once on schema failure, then fail the step if it still does not validate. Log version, step outcome, timing and usage without logging credentials.
-- Before enabling generated code, demonstrate that its runtime enforces declared file access, network access and integration permissions. If platform isolation is unavailable, reject the generated code step. Keep generated code out of the early runner while this capability is being verified.
+- Verify that generated code can reach only declared files, network hosts, and integrations. Reject the code step when platform isolation is unavailable.
 
-## First implementation slice
+## Completed first implementation slice
 
 1. Define the workflow JSON format and a small fixture-based workflow.
 2. Add SQLite persistence, run records, and a foreground service with a Unix socket.
 3. Implement CLI commands to register the fixture workflow, run it, and inspect its result.
 4. Add cron and restart tests, then verify that a per-user launch agent can run the same workflow after the CLI exits.
 
-This slice establishes the execution model and the main acceptance test before adding a planner or another interface. Go, SQLite, macOS-first delivery, and the fixture-based first workflow are proposed implementation choices.
+This slice established the execution model and its acceptance test before adding a planner and other interfaces.

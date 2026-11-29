@@ -12,11 +12,12 @@ import (
 
 	"github.com/tangcent/sagitta/internal/catalog"
 	"github.com/tangcent/sagitta/internal/coderun"
-	"github.com/tangcent/sagitta/internal/cron"
 	"github.com/tangcent/sagitta/internal/model"
 	"github.com/tangcent/sagitta/internal/ops"
+	"github.com/tangcent/sagitta/internal/planner"
 	"github.com/tangcent/sagitta/internal/runner"
 	"github.com/tangcent/sagitta/internal/store"
+	"github.com/tangcent/sagitta/internal/trigger"
 	"github.com/tangcent/sagitta/internal/workflow"
 )
 
@@ -59,8 +60,9 @@ func wrapStore(err error, what string) error {
 
 // Config configures a Core.
 type Config struct {
-	Store *store.Store
-	Ops   *ops.Registry
+	EventSources []planner.EventSource
+	Store        *store.Store
+	Ops          *ops.Registry
 	// Provider, if set, is the default runtime provider and takes
 	// precedence over the configured one (serve --model fake, tests).
 	Provider model.Provider
@@ -103,6 +105,8 @@ type Core struct {
 	wg                 sync.WaitGroup
 	tmu                sync.Mutex
 	reg                *ops.Registry
+	scheduleMu         sync.Mutex // Serializes timer claims and task edits, pauses and resumes.
+	polling            map[string]bool
 }
 
 // New creates a Core. Call Recover before starting the scheduler.
@@ -116,7 +120,7 @@ func New(cfg Config) *Core {
 	if cfg.Logf == nil {
 		cfg.Logf = func(string, ...any) {}
 	}
-	return &Core{cfg: cfg, active: map[string]context.CancelFunc{}}
+	return &Core{cfg: cfg, active: map[string]context.CancelFunc{}, polling: map[string]bool{}}
 }
 
 func (c *Core) now() time.Time { return c.cfg.Now().UTC() }
@@ -173,22 +177,6 @@ type RegisterResult struct {
 	Change string `json:"change"`
 }
 
-func nextFire(t workflow.Trigger, after time.Time) (*time.Time, error) {
-	if t.Type != "cron" {
-		return nil, nil
-	}
-	s, err := cron.Parse(t.Schedule, t.Timezone)
-	if err != nil {
-		return nil, err
-	}
-	n := s.Next(after)
-	if n.IsZero() {
-		return nil, nil
-	}
-	n = n.UTC()
-	return &n, nil
-}
-
 // Create registers a new task. Registering approves its first version.
 func (c *Core) Create(def workflow.Definition, approvedBy string) (RegisterResult, error) {
 	norm, review, err := c.Review(def)
@@ -196,7 +184,7 @@ func (c *Core) Create(def workflow.Definition, approvedBy string) (RegisterResul
 		return RegisterResult{}, err
 	}
 	now := c.now()
-	next, err := nextFire(norm.Trigger, now)
+	next, err := trigger.FirstFire(norm.Trigger, now)
 	if err != nil {
 		return RegisterResult{}, errf(CodeInvalid, "%v", err)
 	}
@@ -214,6 +202,8 @@ func (c *Core) Create(def workflow.Definition, approvedBy string) (RegisterResul
 // change and the existing approval is kept. Otherwise a new version is
 // created and approved; runs already in progress keep their version.
 func (c *Core) Edit(ref string, def workflow.Definition, approvedBy string) (RegisterResult, error) {
+	c.scheduleMu.Lock()
+	defer c.scheduleMu.Unlock()
 	t, err := c.cfg.Store.GetTask(ref)
 	if err != nil || t.Status == store.TaskDeleted {
 		return RegisterResult{}, errf(CodeNotFound, "task %q not found", ref)
@@ -227,13 +217,16 @@ func (c *Core) Edit(ref string, def workflow.Definition, approvedBy string) (Reg
 		return RegisterResult{}, err
 	}
 	now := c.now()
-	trigChanged := norm.Trigger != t.Trigger
-	t.Name, t.Trigger = norm.Name, norm.Trigger
-	if trigChanged && t.Status == store.TaskActive {
-		if t.NextFireAt, err = nextFire(norm.Trigger, now); err != nil {
+	if trigger.Reconfigured(t.Trigger, norm.Trigger) {
+		t.NextFireAt, err = trigger.FirstFire(norm.Trigger, now)
+		if err != nil {
 			return RegisterResult{}, errf(CodeInvalid, "%v", err)
 		}
+		if t.Status == store.TaskPaused && norm.Trigger.Type != "at" {
+			t.NextFireAt = nil
+		}
 	}
+	t.Name, t.Trigger = norm.Name, norm.Trigger
 	change := "schedule_only"
 	if review.ContentHash == cur.ContentHash {
 		err = c.cfg.Store.UpdateSchedule(t, norm, now)
@@ -243,6 +236,10 @@ func (c *Core) Edit(ref string, def workflow.Definition, approvedBy string) (Reg
 	}
 	if err != nil {
 		return RegisterResult{}, wrapStore(err, "task")
+	}
+	// Cursors and item IDs of a source the trigger no longer uses are never read again.
+	if err := c.cfg.Store.PruneSources(t.ID, sourceKey(t.Trigger)); err != nil {
+		c.cfg.Logf("task %s: prune sources: %v", t.ID, err)
 	}
 	view, err := c.Get(t.ID)
 	return RegisterResult{Task: view, Review: review, Change: change}, err
@@ -286,11 +283,17 @@ func (c *Core) liveTask(ref string) (store.Task, error) {
 
 // Pause disables a task's trigger. The definition, state and history stay.
 func (c *Core) Pause(ref string) (TaskView, error) {
+	c.scheduleMu.Lock()
+	defer c.scheduleMu.Unlock()
 	t, err := c.liveTask(ref)
 	if err != nil {
 		return TaskView{}, err
 	}
-	if err := c.cfg.Store.SetStatus(t.ID, store.TaskPaused, nil, c.now()); err != nil {
+	var pending *time.Time
+	if t.Trigger.Type == "at" {
+		pending = t.NextFireAt
+	}
+	if err := c.cfg.Store.SetStatus(t.ID, store.TaskPaused, pending, c.now()); err != nil {
 		return TaskView{}, wrapStore(err, "task")
 	}
 	return c.Get(t.ID)
@@ -299,15 +302,25 @@ func (c *Core) Pause(ref string) (TaskView, error) {
 // Resume re-enables a paused task. Triggers that fell due while it was
 // paused are not caught up.
 func (c *Core) Resume(ref string) (TaskView, error) {
+	c.scheduleMu.Lock()
+	defer c.scheduleMu.Unlock()
 	t, err := c.liveTask(ref)
 	if err != nil {
 		return TaskView{}, err
 	}
-	next, err := nextFire(t.Trigger, c.now())
-	if err != nil {
+	if t.Status == store.TaskActive {
+		return c.Get(t.ID)
+	}
+	now := c.now()
+	var next *time.Time
+	if t.Trigger.Type == "at" {
+		if t.NextFireAt != nil && t.NextFireAt.After(now) {
+			next = t.NextFireAt
+		}
+	} else if next, err = trigger.FirstFire(t.Trigger, now); err != nil {
 		return TaskView{}, err
 	}
-	if err := c.cfg.Store.SetStatus(t.ID, store.TaskActive, next, c.now()); err != nil {
+	if err := c.cfg.Store.SetStatus(t.ID, store.TaskActive, next, now); err != nil {
 		return TaskView{}, wrapStore(err, "task")
 	}
 	return c.Get(t.ID)
@@ -316,12 +329,17 @@ func (c *Core) Resume(ref string) (TaskView, error) {
 // Delete removes a task's definition and trigger. Its run history stays
 // readable. A run already in progress finishes on its version.
 func (c *Core) Delete(ref string) (store.Task, error) {
+	c.scheduleMu.Lock()
+	defer c.scheduleMu.Unlock()
 	t, err := c.liveTask(ref)
 	if err != nil {
 		return t, err
 	}
 	if err := c.cfg.Store.SetStatus(t.ID, store.TaskDeleted, nil, c.now()); err != nil {
 		return t, wrapStore(err, "task")
+	}
+	if err := c.cfg.Store.PruneSources(t.ID, ""); err != nil {
+		c.cfg.Logf("task %s: prune sources: %v", t.ID, err)
 	}
 	return c.cfg.Store.GetTask(t.ID)
 }
@@ -334,15 +352,7 @@ func (c *Core) RunNow(ref string) (store.Run, error) {
 		return store.Run{}, err
 	}
 	now := c.now()
-	run, _, err := c.cfg.Store.ClaimRun(store.Claim{TaskID: t.ID, Trigger: "manual", ScheduledFor: &now, Now: now})
-	if err != nil {
-		return run, wrapStore(err, "task")
-	}
-	run.TaskName = t.Name
-	if run.Status == runner.StatusRunning {
-		c.start(run)
-	}
-	return run, nil
+	return c.acceptTrigger(t, trigger.Event{TaskID: t.ID, Kind: "manual", OccurredAt: now, Occurrences: 1}, now)
 }
 
 // CancelRun requests cancellation of an active run. Later steps do not
@@ -403,76 +413,76 @@ func (c *Core) WaitRun(ctx context.Context, id string) (store.Run, error) {
 
 // Tick fires every due trigger. The scheduler loop calls it periodically;
 // tests call it with a controlled clock.
-func (c *Core) Tick() {
+func (c *Core) Tick() { c.tick(context.Background()) }
+
+func (c *Core) tick(ctx context.Context) {
 	now := c.now()
 	if n, err := c.cfg.Store.ExpireDrafts(now.Add(-DraftTTL), now); err != nil {
 		c.cfg.Logf("drafts: %v", err)
 	} else if n > 0 {
 		c.cfg.Logf("expired %d draft(s) untouched for %s", n, DraftTTL)
 	}
+	c.scheduleMu.Lock()
+	defer c.scheduleMu.Unlock()
+	now = c.now()
 	due, err := c.cfg.Store.DueTasks(now)
 	if err != nil {
 		c.cfg.Logf("scheduler: %v", err)
 		return
 	}
 	for _, t := range due {
-		if err := c.fire(t, now); err != nil {
+		if t.Trigger.Type == "poll" && t.Trigger.Poll != nil {
+			c.startPoll(ctx, t)
+			continue
+		}
+		event, err := trigger.Due(t.ID, t.Trigger, *t.NextFireAt, now)
+		if err == nil {
+			_, err = c.acceptTrigger(t, event, now)
+		}
+		if err != nil {
 			c.cfg.Logf("scheduler: task %s: %v", t.ID, err)
 		}
 	}
+	c.drainEvents(now)
 }
 
-func (c *Core) fire(t store.Task, now time.Time) error {
-	sched, err := cron.Parse(t.Trigger.Schedule, t.Trigger.Timezone)
-	if err != nil {
-		return err
-	}
-	due := *t.NextFireAt
-	// Walk to the latest occurrence at or before now, counting how many
-	// occurrences fell due.
-	last, count := due, 1
-	for i := 0; i < 1_000_000; i++ {
-		n := sched.Next(last)
-		if n.IsZero() || n.After(now) {
-			break
-		}
-		last, count = n, count+1
-	}
-	onTime := now.Sub(last) <= c.cfg.Grace
-	missed := count
-	if onTime {
-		missed--
-	}
-	claim := store.Claim{TaskID: t.ID, ExpectedNext: &due, Now: now}
-	if n := sched.Next(last); !n.IsZero() {
-		n = n.UTC()
-		claim.NewNext = &n
-	}
-	l := last.UTC()
-	claim.ScheduledFor = &l
+// acceptTrigger applies manager policy and dispatches the claimed version
+// through the same execution path for manual and timer events.
+func (c *Core) acceptTrigger(t store.Task, event trigger.Event, now time.Time) (store.Run, error) {
+	claim := store.Claim{TaskID: event.TaskID, ExpectedNext: event.ExpectedNext, NewNext: event.Next,
+		ScheduledFor: &event.OccurredAt, Now: now, Trigger: "schedule"}
+	missed := event.Occurrences
 	switch {
-	case onTime:
-		claim.Trigger = "schedule"
+	case event.SourceKey != "":
+		claim.Trigger = event.Kind
+		claim.Observation = &store.Observation{SourceKey: event.SourceKey, Items: event.Items,
+			Cursor: event.Cursor, Baseline: event.Baseline}
+		claim.SourceVersion = t.CurrentVersion
+		missed = 0
+	case event.Kind == "manual":
+		claim.Trigger = "manual"
+		missed = 0
+	case now.Sub(event.OccurredAt) <= c.cfg.Grace:
+		missed--
 	case t.Trigger.Missed == "skip":
-		claim.Trigger = "schedule"
 		claim.SkipReason = fmt.Sprintf("missed %d trigger(s) while the service was not running; policy is skip", missed)
 	default:
 		claim.Trigger = "catch_up"
 	}
 	run, claimed, err := c.cfg.Store.ClaimRun(claim)
 	if err != nil || !claimed {
-		return err
+		return run, wrapStore(err, "task")
 	}
+	run.TaskName = t.Name
 	if missed > 0 && run.Status == runner.StatusRunning {
-		c.cfg.Logf("task %s: %d missed trigger(s) coalesced into run %s", t.ID, missed, run.ID)
+		c.cfg.Logf("task %s: %d missed trigger(s) handled by run %s", t.ID, missed, run.ID)
 	}
 	if run.Status == runner.StatusRunning {
-		run.TaskName = t.Name
 		c.start(run)
-	} else {
+	} else if event.Kind != "manual" {
 		c.cfg.Logf("task %s: trigger skipped: %s", t.ID, run.Reason)
 	}
-	return nil
+	return run, nil
 }
 
 func (c *Core) start(run store.Run) {
@@ -527,7 +537,11 @@ func (c *Core) execute(ctx context.Context, run store.Run) {
 			}
 		},
 	}
-	res := r.Run(ctx, v.Definition, state)
+	var inputs map[string]map[string]any
+	if v.Definition.Trigger.Type == "poll" || v.Definition.Trigger.Type == "listener" {
+		inputs = eventInputs(run.EventItems)
+	}
+	res := r.RunWithInputs(ctx, v.Definition, state, inputs)
 	if err := c.cfg.Store.FinishRun(run, res, c.now()); err != nil {
 		c.cfg.Logf("run %s: finish: %v", run.ID, err)
 		return
@@ -555,7 +569,7 @@ func (c *Core) Wait() { c.wg.Wait() }
 
 // RunScheduler calls Tick every interval until ctx ends.
 func (c *Core) RunScheduler(ctx context.Context, interval time.Duration) {
-	c.Tick()
+	c.tick(ctx)
 	t := time.NewTicker(interval)
 	defer t.Stop()
 	for {
@@ -563,7 +577,7 @@ func (c *Core) RunScheduler(ctx context.Context, interval time.Duration) {
 		case <-ctx.Done():
 			return
 		case <-t.C:
-			c.Tick()
+			c.tick(ctx)
 		}
 	}
 }

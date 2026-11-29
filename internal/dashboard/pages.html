@@ -61,8 +61,8 @@
       <tr>
         <th scope="row"><a href="/tasks/{{.ID}}">{{.Name}}</a></th>
         <td><span class="status {{.Status}}">{{label .Status}}</span></td>
-        <td>{{if .Trigger.Schedule}}<code>{{.Trigger.Schedule}}</code> <span class="muted">{{.Trigger.Timezone}}</span>{{else}}Manual{{end}}</td>
-        <td>{{clock (optionalTime .NextFireAt)}}</td>
+        <td>{{template "task-trigger" .Trigger}}</td>
+        <td>{{if eq .Status "paused"}}Paused{{else}}{{clock (optionalTime .NextFireAt)}}{{end}}</td>
         <td>v{{.CurrentVersion}}</td>
       </tr>
     {{end}}
@@ -74,6 +74,8 @@
 {{end}}
 {{end}}
 
+{{define "task-trigger"}}{{if eq .Type "at"}}Once at <code>{{.At}}</code>{{else if eq .Type "poll"}}Poll every {{.Poll.IntervalSeconds}} seconds{{else if eq .Type "listener"}}Listen on <code>{{.Source}}</code>{{else if eq .Type "cron"}}<code>{{.Schedule}}</code> <span class="muted">{{.Timezone}}</span>{{else}}Manual{{end}}{{end}}
+
 {{define "task"}}
 <a class="back" href="/">All tasks</a>
 <div class="heading"><h1>{{.Task.Name}}</h1><span class="status {{.Task.Status}}">{{label .Task.Status}}</span></div>
@@ -81,8 +83,8 @@
 <dl class="summary panel">
   <div><dt>Approved version</dt><dd>v{{.Task.CurrentVersion}}</dd></div>
   <div><dt>Approved at</dt><dd>{{clock .ApprovedAt}}</dd></div>
-  <div><dt>Schedule</dt><dd>{{if .Task.Trigger.Schedule}}<code>{{.Task.Trigger.Schedule}}</code> {{.Task.Trigger.Timezone}}{{else}}Manual{{end}}</dd></div>
-  <div><dt>Next run</dt><dd>{{clock (optionalTime .Task.NextFireAt)}}</dd></div>
+  <div><dt>Schedule</dt><dd>{{template "task-trigger" .Task.Trigger}}</dd></div>
+  <div><dt>{{if eq .Task.Trigger.Type "poll"}}Next check{{else}}Next run{{end}}</dt><dd>{{if eq .Task.Status "paused"}}Paused{{else}}{{clock (optionalTime .Task.NextFireAt)}}{{end}}</dd></div>
 </dl>
 {{if ne .Task.Status "deleted"}}
 <div class="actions">
@@ -90,11 +92,11 @@
     <button class="primary" aria-describedby="run-now-note">Run approved workflow now</button>
   </form>
   <a class="button-link" href="/tasks/{{.Task.ID}}/edit">Edit workflow</a>
-  {{if eq .Task.Trigger.Type "cron"}}
+  {{if or (eq .Task.Trigger.Type "cron") (eq .Task.Trigger.Type "poll") (eq .Task.Trigger.Type "listener") (and (eq .Task.Trigger.Type "at") .Task.NextFireAt)}}
     {{if eq .Task.Status "active"}}
-    <form method="post" action="/tasks/{{.Task.ID}}/pause"><button>Pause schedule</button></form>
+    <form method="post" action="/tasks/{{.Task.ID}}/pause"><button>Pause {{if eq .Task.Trigger.Type "listener"}}listener{{else if eq .Task.Trigger.Type "poll"}}polling{{else}}schedule{{end}}</button></form>
     {{else if eq .Task.Status "paused"}}
-    <form method="post" action="/tasks/{{.Task.ID}}/resume"><button>Resume schedule</button></form>
+    <form method="post" action="/tasks/{{.Task.ID}}/resume"><button>Resume {{if eq .Task.Trigger.Type "listener"}}listener{{else if eq .Task.Trigger.Type "poll"}}polling{{else}}schedule{{end}}</button></form>
     {{end}}
   {{end}}
 </div>

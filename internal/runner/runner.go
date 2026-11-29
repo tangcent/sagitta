@@ -108,9 +108,17 @@ func (r *Runner) progress(s StepRecord) {
 
 // Run executes def with the given state snapshot.
 func (r *Runner) Run(ctx context.Context, def workflow.Definition, state map[string]any) Result {
+	return r.RunWithInputs(ctx, def, state, nil)
+}
+
+// RunWithInputs exposes the supplied source values to steps as read-only references.
+func (r *Runner) RunWithInputs(ctx context.Context, def workflow.Definition, state map[string]any, inputs map[string]map[string]any) Result {
 	res := Result{Status: StatusSucceeded, UsageComplete: true, Outputs: []any{}}
 	working := deepCopy(state)
-	outputs := map[string]map[string]any{}
+	outputs := make(map[string]map[string]any, len(inputs)+len(def.Steps))
+	for name, value := range inputs {
+		outputs[name] = value
+	}
 	env := &ops.Env{State: working, Emit: func(e any) { res.Outputs = append(res.Outputs, e) }, Ops: r.Ops, Code: r.Code}
 
 	for i, step := range def.Steps {
