@@ -79,6 +79,8 @@ func Handler(c *core.Core) http.Handler {
 	mux.HandleFunc("POST /v1/runs/{id}/cancel", h.cancelRun)
 	mux.HandleFunc("GET /v1/providers", h.listProviders)
 	mux.HandleFunc("GET /v1/providers/discover", h.discoverProviderClients)
+	mux.HandleFunc("POST /v1/providers/guidance", h.providerGuidance)
+	mux.HandleFunc("POST /v1/providers/use-codex", h.useCodex)
 	mux.HandleFunc("PUT /v1/providers/{name}", h.setProvider)
 	mux.HandleFunc("DELETE /v1/providers/{name}", h.removeProvider)
 	mux.HandleFunc("GET /v1/sources", h.listSources)
@@ -327,6 +329,31 @@ func (h *handler) listProviders(w http.ResponseWriter, r *http.Request) {
 	write(w, ps, err)
 }
 
+type ProviderGuidanceRequest struct {
+	Provider string `json:"provider,omitempty"`
+	Passive  bool   `json:"passive,omitempty"`
+}
+
+func (h *handler) providerGuidance(w http.ResponseWriter, r *http.Request) {
+	var req ProviderGuidanceRequest
+	if err := decodeInto(r, &req); err != nil {
+		write(w, nil, err)
+		return
+	}
+	guidance, err := h.c.ModelProviderGuidance(r.Context(), req.Provider, req.Passive)
+	write(w, guidance, err)
+}
+
+func (h *handler) useCodex(w http.ResponseWriter, r *http.Request) {
+	var offer core.ProviderGuidance
+	if err := decodeInto(r, &offer); err != nil {
+		write(w, nil, err)
+		return
+	}
+	ps, err := h.c.UseCodex(r.Context(), offer)
+	write(w, ps, err)
+}
+
 func (h *handler) setProvider(w http.ResponseWriter, r *http.Request) {
 	var req ProviderRequest
 	if err := decodeInto(r, &req); err != nil {
@@ -528,7 +555,7 @@ func (h *handler) recheckDraft(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	d, err := h.c.RecheckDraftWith(r.PathValue("id"), req.Revision, req.Program)
-	write(w, d, err)
+	h.writeDraft(w, r, d, err)
 }
 
 // DraftRequest starts a draft.
@@ -605,12 +632,12 @@ func (h *handler) createDraft(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	d, err := h.c.CreateDraft(r.Context(), req.Request, req.Task, req.Planner)
-	write(w, d, err)
+	h.writeDraft(w, r, d, err)
 }
 
 func (h *handler) getDraft(w http.ResponseWriter, r *http.Request) {
 	d, err := h.c.GetDraft(r.PathValue("id"))
-	write(w, d, err)
+	h.writeDraft(w, r, d, err)
 }
 
 func (h *handler) answerDraft(w http.ResponseWriter, r *http.Request) {
@@ -620,7 +647,7 @@ func (h *handler) answerDraft(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	d, err := h.c.AnswerDraft(r.Context(), r.PathValue("id"), req.Revision, req.Text)
-	write(w, d, err)
+	h.writeDraft(w, r, d, err)
 }
 
 // RegisterResponse is the draft plus the registration result.
@@ -668,5 +695,23 @@ func (h *handler) submitDraft(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	d, err := h.c.SubmitDraft(r.PathValue("id"), req.Revision, req.Workflow, req.Summary, req.Tools)
+	h.writeDraft(w, r, d, err)
+}
+
+func (h *handler) writeDraft(w http.ResponseWriter, r *http.Request, d core.DraftView, err error) {
+	if err == nil && d.Definition != nil && d.State == "ready_for_review" {
+		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+		defer cancel()
+		seen := make(map[string]bool)
+		for _, step := range d.Definition.Steps {
+			if step.Model == nil || seen[step.Model.Provider] {
+				continue
+			}
+			seen[step.Model.Provider] = true
+			if info, checkErr := h.c.ModelProviderGuidance(ctx, step.Model.Provider, false); checkErr == nil && info.Message != "" {
+				d.ProviderGuidance = append(d.ProviderGuidance, info)
+			}
+		}
+	}
 	write(w, d, err)
 }

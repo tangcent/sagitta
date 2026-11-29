@@ -70,13 +70,13 @@ func ResolveSecret(ref string) (string, error) {
 	case "env":
 		v := os.Getenv(arg)
 		if v == "" {
-			return "", fmt.Errorf("credential reference %s: environment variable is not set for the service", ref)
+			return "", fmt.Errorf("%w: credential reference %s: environment variable is not set for the service", ErrCredentials, ref)
 		}
 		return v, nil
 	case "keychain":
 		out, err := exec.Command("security", "find-generic-password", "-s", arg, "-w").Output()
 		if err != nil {
-			return "", fmt.Errorf("credential reference %s: not found in the login keychain (add it with `security add-generic-password -s %s -a sagitta -w`)", ref, arg)
+			return "", fmt.Errorf("%w: credential reference %s: not found in the login keychain (add it with `security add-generic-password -s %s -a sagitta -w`)", ErrCredentials, ref, arg)
 		}
 		return string(bytes.TrimSpace(out)), nil
 	}
@@ -114,6 +114,9 @@ func (a *Anthropic) Complete(ctx context.Context, req Request) (Response, error)
 	if err != nil {
 		var apiErr *anthropic.Error
 		if errors.As(err, &apiErr) {
+			if apiErr.StatusCode == 401 {
+				return Response{}, fmt.Errorf("%w: Claude API rejected the configured credential (HTTP 401)", ErrCredentials)
+			}
 			return Response{}, fmt.Errorf("claude API returned %d: %s", apiErr.StatusCode, apiErr.Error())
 		}
 		return Response{}, err

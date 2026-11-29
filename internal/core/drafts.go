@@ -49,23 +49,24 @@ type NextAction struct {
 // DraftView is the response for every draft operation. Its first five
 // fields are the shape documented in docs/task-creation.md.
 type DraftView struct {
-	DraftID      string               `json:"draft_id"`
-	Revision     int                  `json:"revision"`
-	State        string               `json:"state"`
-	NextAction   NextAction           `json:"next_action"`
-	Summary      string               `json:"summary"`
-	TaskID       string               `json:"task_id,omitempty"`
-	Request      string               `json:"request"`
-	PlannedBy    string               `json:"planned_by"`
-	Review       *workflow.Review     `json:"review,omitempty"`
-	Definition   *workflow.Definition `json:"definition,omitempty"`
-	Tools        []ToolProposal       `json:"tools,omitempty"`
-	Conversation []store.Turn         `json:"conversation"`
-	Planner      store.PlannerUsage   `json:"planner"`
-	Error        string               `json:"error,omitempty"`
-	CreatedAt    time.Time            `json:"created_at"`
-	UpdatedAt    time.Time            `json:"updated_at"`
-	ExpiresAt    *time.Time           `json:"expires_at,omitempty"`
+	ProviderGuidance []ProviderGuidance   `json:"provider_guidance,omitempty"`
+	DraftID          string               `json:"draft_id"`
+	Revision         int                  `json:"revision"`
+	State            string               `json:"state"`
+	NextAction       NextAction           `json:"next_action"`
+	Summary          string               `json:"summary"`
+	TaskID           string               `json:"task_id,omitempty"`
+	Request          string               `json:"request"`
+	PlannedBy        string               `json:"planned_by"`
+	Review           *workflow.Review     `json:"review,omitempty"`
+	Definition       *workflow.Definition `json:"definition,omitempty"`
+	Tools            []ToolProposal       `json:"tools,omitempty"`
+	Conversation     []store.Turn         `json:"conversation"`
+	Planner          store.PlannerUsage   `json:"planner"`
+	Error            string               `json:"error,omitempty"`
+	CreatedAt        time.Time            `json:"created_at"`
+	UpdatedAt        time.Time            `json:"updated_at"`
+	ExpiresAt        *time.Time           `json:"expires_at,omitempty"`
 }
 
 func viewDraft(d store.Draft) DraftView {

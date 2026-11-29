@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"time"
 
 	"github.com/tangcent/sagitta/internal/cliint"
@@ -28,29 +29,44 @@ type localClient struct {
 // DiscoverLocalClients runs documented sign-in status checks with the
 // service's own API keys excluded from the child environment.
 func DiscoverLocalClients(ctx context.Context, dirs []string, codexPath string) []LocalClientStatus {
-	clients := []localClient{
-		{name: "claude", title: "Claude Code", statusArgs: []string{"auth", "status"}},
-		{name: "codex", title: "Codex", statusArgs: []string{"login", "status"}},
+	claude := localClient{name: "claude", title: "Claude Code", statusArgs: []string{"auth", "status"}}
+	path, _ := cliint.Locate(claude.name, dirs)
+	return []LocalClientStatus{
+		claude.status(ctx, path, "not_integrated"),
+		DetectCodex(ctx, dirs, codexPath),
 	}
-	statuses := make([]LocalClientStatus, 0, len(clients))
-	for _, c := range clients {
-		var path string
-		if c.name == "codex" {
-			path = codexPath
-		}
-		if path == "" {
-			path, _ = cliint.Locate(c.name, dirs)
-		}
-		s := LocalClientStatus{Name: c.name, Title: c.title, Path: path, Status: "not_installed", UnattendedRuntime: "not_integrated"}
-		if c.name == "codex" {
-			s.UnattendedRuntime = "supported"
-		}
-		if path != "" {
-			s.Status = c.check(ctx, path)
-		}
-		statuses = append(statuses, s)
+}
+
+// DetectCodex checks the Codex login without probing other clients.
+func DetectCodex(ctx context.Context, dirs []string, path string) LocalClientStatus {
+	codex := localClient{name: "codex", title: "Codex", statusArgs: []string{"login", "status"}}
+	return codex.status(ctx, locateCodex(path, dirs), "supported")
+}
+
+func locateCodex(path string, dirs []string) string {
+	if path != "" {
+		return path
 	}
-	return statuses
+	if path, _ := cliint.Locate("codex", dirs); path != "" {
+		return path
+	}
+	// n installs global npm executables here by default. A launch agent
+	// does not inherit the login shell's PATH.
+	if home, err := os.UserHomeDir(); err == nil {
+		path := filepath.Join(home, ".n", "bin", "codex")
+		if info, err := os.Stat(path); err == nil && info.Mode().IsRegular() && info.Mode()&0o111 != 0 {
+			return path
+		}
+	}
+	return ""
+}
+
+func (c localClient) status(ctx context.Context, path, runtime string) LocalClientStatus {
+	s := LocalClientStatus{Name: c.name, Title: c.title, Path: path, Status: "not_installed", UnattendedRuntime: runtime}
+	if path != "" {
+		s.Status = c.check(ctx, path)
+	}
+	return s
 }
 
 func (c localClient) check(ctx context.Context, path string) string {

@@ -5,11 +5,15 @@ package model
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sync"
 
 	"github.com/tangcent/sagitta/internal/schema"
 )
+
+// ErrCredentials identifies a missing credential or a rejected API login.
+var ErrCredentials = errors.New("model credentials need attention")
 
 // Request is one model call.
 type Request struct {

@@ -11,7 +11,8 @@ const Instructions = `Sagitta plans a task once and then runs it on a schedule w
    - sign_in: tell the user which connections to sign in to, using next_action.connections (reason, setup_url and the setup commands they run themselves). Never ask for or handle the credential. When they say they are done, call draft_recheck.
    - review: show the user the review (trigger, steps, effects, code) and ask for approval. Call draft_register only after they approve. Before a draft_test that can write outside Sagitta, show the effects and obtain explicit approval for that test, then pass allow_writes and the reviewed revision.
    - none: nothing to do.
-3. Always pass the revision from the latest response. A stale_revision error carries the current draft in error.current; show it to the user and continue from it.`
+3. Always pass the revision from the latest response. A stale_revision error carries the current draft in error.current; show it to the user and continue from it.
+4. If a draft reports provider_guidance, show the issue in its message to the user before testing or registering it. If codex_path is present, ask whether to use the signed-in Codex CLI as Sagitta's default runtime for model steps. Only after explicit approval, pass that unchanged guidance object to provider_use_codex. Then check the draft again. A provider named explicitly in a workflow is never switched by this action. If a model run or test failed, report its error and use provider_check to get current setup guidance.`
 
 type param struct {
 	Name, Type, Description string
@@ -64,6 +65,22 @@ var (
 )
 
 var tools = []tool{
+	{Name: "provider_check", Title: "Check model provider setup", ReadOnly: true,
+		Description: "Check the default runtime or a named provider. Relay any guidance message to the user. If codex_path is returned, ask whether to use its existing login for default model steps.",
+		Params:      []param{{Name: "provider", Type: "string", Description: "explicit provider name, or omit it to check the default runtime"}},
+		Build: func(a *argReader) []string {
+			args := []string{"provider", "check"}
+			if name := a.str("provider", false); name != "" {
+				args = append(args, a.id("provider"))
+			}
+			return args
+		}},
+	{Name: "provider_use_codex", Title: "Use the signed-in Codex CLI",
+		Description: "Set the signed-in Codex CLI as the default runtime. Only call after the user explicitly approves changing that default. Pass the unchanged guidance object returned by Sagitta.",
+		Params:      []param{{Name: "offer", Type: "object", Description: "the unchanged provider guidance object containing codex_path and revision", Required: true}},
+		Build: func(a *argReader) []string {
+			return []string{"provider", "use-codex", a.file("offer", a.object("offer", true))}
+		}},
 	{Name: "draft_create", Title: "Start a task draft",
 		Description: "Start a draft from the user's request in plain words, or a change to an existing task. Returns the draft response; follow its next_action.",
 		Params: []param{{Name: "request", Type: "string", Description: "what the task should do, in the user's words", Required: true},

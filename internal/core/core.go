@@ -92,14 +92,16 @@ type Config struct {
 
 // Core coordinates tasks and runs.
 type Core struct {
-	cfg    Config
-	pmu    sync.Mutex
-	built  map[string]builtProvider
-	mu     sync.Mutex
-	active map[string]context.CancelFunc
-	wg     sync.WaitGroup
-	tmu    sync.Mutex
-	reg    *ops.Registry
+	cfg                Config
+	pmu                sync.Mutex
+	built              map[string]builtProvider
+	providerSettingsMu sync.Mutex
+	providerUI         providerUI
+	mu                 sync.Mutex
+	active             map[string]context.CancelFunc
+	wg                 sync.WaitGroup
+	tmu                sync.Mutex
+	reg                *ops.Registry
 }
 
 // New creates a Core. Call Recover before starting the scheduler.
