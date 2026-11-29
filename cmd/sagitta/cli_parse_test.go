@@ -37,6 +37,7 @@ func TestCLICommandTree(t *testing.T) {
 		{[]string{"tool", "list"}, "tool list"},
 		{[]string{"tool", "show", "x"}, "tool show"},
 		{[]string{"draft", "create"}, "draft create"},
+		{[]string{"draft", "retry-plan", "d1", "--revision", "2"}, "draft retry-plan"},
 		{[]string{"draft", "brief", "d1"}, "draft brief"},
 		{[]string{"draft", "submit", "d1"}, "draft submit"},
 		{[]string{"draft", "show", "d1"}, "draft show"},

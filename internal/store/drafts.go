@@ -177,13 +177,34 @@ func (s *Store) GetSetting(key string, v any) (bool, error) {
 	return true, json.Unmarshal([]byte(raw), v)
 }
 
+// PutSettings saves related settings together.
+func (s *Store) PutSettings(values map[string]any, now time.Time) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for key, value := range values {
+		data, err := json.Marshal(value)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec(settingUpsert, key, string(data), ms(now)); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+const settingUpsert = `INSERT INTO settings(key, value_json, updated_at) VALUES (?, ?, ?)
+	ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`
+
 // PutSetting stores a setting.
 func (s *Store) PutSetting(key string, v any, now time.Time) error {
 	b, err := json.Marshal(v)
 	if err != nil {
 		return err
 	}
-	_, err = s.db.Exec(`INSERT INTO settings(key, value_json, updated_at) VALUES (?, ?, ?)
-		ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`, key, string(b), ms(now))
+	_, err = s.db.Exec(settingUpsert, key, string(b), ms(now))
 	return err
 }

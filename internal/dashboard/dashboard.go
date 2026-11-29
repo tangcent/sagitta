@@ -220,6 +220,7 @@ func newBrowser(c *core.Core, host string) *browser {
 	mux.HandleFunc("GET /drafts/{id}", b.signedIn(b.draft))
 	mux.HandleFunc("POST /drafts/{id}/answer", b.signedIn(b.answerDraftForm))
 	mux.HandleFunc("POST /drafts/{id}/retry-plan", b.signedIn(b.retryDraftPlanForm))
+	mux.HandleFunc("POST /drafts/{id}/use-codex-runtime", b.signedIn(b.useCodexRuntimeForm))
 	mux.HandleFunc("POST /drafts/{id}/steps", b.signedIn(b.editDraftSteps))
 	mux.HandleFunc("POST /drafts/{id}/submit", b.signedIn(b.submitDraftForm))
 	mux.HandleFunc("POST /drafts/{id}/test", b.signedIn(b.testDraftForm))

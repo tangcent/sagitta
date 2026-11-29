@@ -176,7 +176,7 @@ func main() {
 		err = runOps(g, &root.Ops)
 	case "tool review", "tool create", "tool list", "tool show":
 		err = runTool(g, &root.Tool, cmdPath)
-	case "draft create", "draft brief", "draft submit", "draft show", "draft answer",
+	case "draft create", "draft retry-plan", "draft brief", "draft submit", "draft show", "draft answer",
 		"draft recheck", "draft require", "draft decide", "draft register", "draft test", "draft list":
 		err = runDraft(g, &root.Draft, cmdPath)
 	case "provider add", "provider set", "provider list", "provider remove", "provider discover",
@@ -207,7 +207,6 @@ func main() {
 	if err != nil {
 		fatal(g, err)
 	}
-	providerHint(g, cmdPath)
 }
 
 // commandPath is the canonical command path without positional placeholders,
@@ -336,6 +335,11 @@ func runServe(g globals, c *serveCmd) error {
 		}()
 		logger.Printf("GitHub webhook bridge listening on %s", bridgeListener.Addr())
 	}
+	go func() {
+		probeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		_, _ = c2.DiscoverPlannerSetup(probeCtx)
+	}()
 	go c2.RunScheduler(ctx, c.Tick)
 	go func() {
 		<-ctx.Done()

@@ -2,6 +2,7 @@ package dashboard
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -54,11 +55,12 @@ type draftForm struct {
 }
 
 type draftPage struct {
-	Draft core.DraftView
-	Form  draftForm
-	Steps stepsForm
-	Graph template.HTML
-	Test  *runner.Result
+	PlannerSetup core.PlannerSetup
+	Draft        core.DraftView
+	Form         draftForm
+	Steps        stepsForm
+	Graph        template.HTML
+	Test         *runner.Result
 }
 
 type stepsForm struct {
@@ -311,7 +313,11 @@ func (b *browser) continueDraftPlanForm(w http.ResponseWriter, r *http.Request, 
 	id := r.PathValue("id")
 	allowSlowWrite(w)
 	if retry {
-		_, err = b.core.RetryDraftPlan(r.Context(), id, revision)
+		option := r.PostForm.Get("planner")
+		if option == "key" {
+			option += ":" + r.PostForm.Get("provider_type")
+		}
+		_, err = b.core.RetryDraftPlanWithSetup(r.Context(), id, revision, option, r.PostForm.Get("api_key"))
 	} else {
 		// A selected option takes precedence over the text box.
 		text := strings.TrimSpace(values.Get("option"))
@@ -334,6 +340,40 @@ func (b *browser) continueDraftPlanForm(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	http.Redirect(w, r, draftPath(id), http.StatusSeeOther)
+}
+
+func (b *browser) useCodexRuntimeForm(w http.ResponseWriter, r *http.Request) {
+	values, err := formValues(w, r)
+	if err != nil {
+		b.revisionFailure(w, r, http.StatusBadRequest, err)
+		return
+	}
+	revision, err := formRevision(values)
+	if err != nil {
+		b.revisionFailure(w, r, http.StatusBadRequest, err)
+		return
+	}
+	draft, err := b.core.GetDraft(r.PathValue("id"))
+	if err != nil {
+		pageError(w, err)
+		return
+	}
+	if draft.Revision == revision {
+		for _, offer := range b.core.DraftProviderGuidance(r.Context(), draft) {
+			if offer.CodexPath == "" || offer.Revision != r.PostForm.Get("provider_revision") {
+				continue
+			}
+			allowSlowWrite(w)
+			if _, err := b.core.UseCodex(r.Context(), offer); err != nil {
+				b.renderDraftError(w, r, draft, draftFormFrom(draft), err)
+				return
+			}
+			http.Redirect(w, r, draftPath(draft.DraftID), http.StatusSeeOther)
+			return
+		}
+	}
+	b.renderDraftError(w, r, draft, draftFormFrom(draft),
+		&core.Error{Code: core.CodeConflict, Message: "The draft or runtime settings changed. Review them and try again."})
 }
 
 func (b *browser) testDraftForm(w http.ResponseWriter, r *http.Request) {
@@ -415,14 +455,21 @@ func (b *browser) formFailure(w http.ResponseWriter, status int, title string, f
 }
 
 func (b *browser) renderDraft(w http.ResponseWriter, r *http.Request, status int, d core.DraftView, form draftForm, result *runner.Result) {
-	d.ProviderGuidance = b.core.DraftProviderGuidance(r.Context(), d)
+	b.core.AddDraftProviderReview(r.Context(), &d)
 	def := d.Definition
+	var setup core.PlannerSetup
+	if d.NextAction.PlannerSetup {
+		ctx, cancel := context.WithTimeout(r.Context(), 6*time.Second)
+		defer cancel()
+		setup, _ = b.core.DiscoverPlannerSetup(ctx)
+	}
 	render(w, status, "draft", "Review workflow", draftPage{
-		Draft: d,
-		Form:  form,
-		Steps: buildStepsForm(d, def, nil),
-		Graph: renderWorkflowDiagram(def, d.Review),
-		Test:  result,
+		PlannerSetup: setup,
+		Draft:        d,
+		Form:         form,
+		Steps:        buildStepsForm(d, def, nil),
+		Graph:        renderWorkflowDiagram(def, d.Review),
+		Test:         result,
 	})
 }
 
@@ -745,7 +792,7 @@ func structuralEdit(values url.Values) bool {
 func (b *browser) renderEditedDraft(w http.ResponseWriter, r *http.Request, status int, d core.DraftView, form draftForm, def *workflow.Definition, sources []int) {
 	steps := buildStepsForm(d, def, sources)
 	steps.Summary = form.Summary
-	d.ProviderGuidance = b.core.DraftProviderGuidance(r.Context(), d)
+	b.core.AddDraftProviderReview(r.Context(), &d)
 	render(w, status, "draft", "Review workflow", draftPage{
 		Draft: d,
 		Form:  form,
