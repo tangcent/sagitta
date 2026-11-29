@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"flag"
 	"fmt"
 	"io"
 	"log"
@@ -22,6 +21,7 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"github.com/alecthomas/kong"
 	"github.com/tangcent/sagitta/internal/catalog"
 	"github.com/tangcent/sagitta/internal/client"
 	"github.com/tangcent/sagitta/internal/coderun"
@@ -35,97 +35,6 @@ import (
 	"github.com/tangcent/sagitta/internal/webhook"
 	"github.com/tangcent/sagitta/internal/workflow"
 )
-
-const usage = `Sagitta: local workflows that run on a schedule.
-
-Usage:
-  sagitta serve [--tick 1s] [--model config|fake] [--extra-ca ca.pem] [--web-listen 127.0.0.1:PORT]
-                                                   run the service in the foreground
-  sagitta serve --github-webhook-repo owner/name --github-webhook-listen 127.0.0.1:47660
-                                                   enable the GitHub PR webhook bridge
-  sagitta service install|uninstall|status|plist [--label L] [--web-listen 127.0.0.1:PORT]
-                                                   manage the per-user launch agent (macOS)
-
-  sagitta draft create "<what the task should do>" [--task <task>] [--planner agent|service]
-                                                   start a task (or a change to one) from plain words
-  sagitta draft brief <draft>                     what your agent session needs to plan the draft
-  sagitta draft submit <draft> --revision N -f workflow.json --summary "..." [--tool tool.json ...]
-                                                   submit the workflow your agent session planned,
-                                                   with any reusable tools it proposes
-  sagitta draft show <draft>
-  sagitta draft test <draft> [--allow-writes --revision N]
-  sagitta draft answer <draft> --revision N --text "..."   answer a question or ask for a change
-  sagitta draft require <draft> --revision N --capability=<name> --reason="..."
-                                                   ask for a capability that is not installed
-  sagitta draft decide <draft> --revision N (--choose <name> | --decline)
-                                                   choose what to install, or decline
-  sagitta draft recheck <draft> --revision N      check again the sign-in or install a draft is waiting for
-  sagitta draft register <draft> --revision N     approve and register the reviewed workflow
-  sagitta draft list
-
-  sagitta provider add <type> [--name N] [--key TOKEN] [--key-ref env:NAME|keychain:SERVICE]
-                       [--model M] [--effort E] [--base-url URL] [--planner] [--runtime]
-                       [--cli-path PATH]          prompts for token and model when interactive
-  sagitta provider set <name> [--type anthropic|deepseek|codex] [--model M] [--effort E]
-                       [--key TOKEN] [--key-ref env:NAME|keychain:SERVICE] [--base-url URL]
-                       [--planner] [--runtime] [--cli-path PATH]
-  sagitta provider list|remove <name>
-  sagitta provider discover                      check local agent sign-in from the service
-  sagitta provider inventory                     query available models for each account
-  sagitta provider routes [--file routes.json]     inspect or set planner and runtime model order
-  sagitta provider init [--apply]                 discover models and propose or save both routes
-  sagitta provider check [name]                   check runtime provider setup and see any available offer
-  sagitta source add <name> --fixture file.json [--description "..."]
-  sagitta source list|remove <name>
-  sagitta connection set <name> --key-ref env:NAME|keychain:SERVICE [--host H]
-                                                   sign in to an integration (github) by credential reference
-  sagitta connection list|check|remove <name>
-  sagitta cli list                                show the command-line programs workflows can run (gh) and their sign-in
-  sagitta cli check <name>                        check one from the service, where runs use it
-
-  sagitta mcp-server review|add <name> [--env NAME=env:VAR|keychain:SERVICE ...] -- <command> [args...]
-                                                   register an MCP server whose tools workflows can call
-  sagitta mcp-server list
-  sagitta mcp-server show|refresh|remove <name>
-
-  sagitta skill list [--available]                show stored skills, or the skills installed for your agents
-  sagitta skill review|add <folder> [--name N]    store a copy of an installed skill for workflows to use
-  sagitta skill show <name>[@version] [--file P]  show a stored version, or print one of its files
-  sagitta skill remove <name>
-
-  sagitta mcp                                     serve the Sagitta MCP server on stdio, for agent clients
-  sagitta install skills [--dir DIR] [--print]    install the Sagitta skill for agent clients
-  sagitta install mcp                             show how to add the MCP server to agent clients
-  sagitta install web [--print]                   turn on the local dashboard and open it
-  sagitta web open [--print]                      open a fresh dashboard sign-in link
-  sagitta uninstall web                          turn off the dashboard and revoke browser sessions
-
-  sagitta tool review|create -f tool.json         check, or publish and approve, a reusable tool version
-  sagitta tool list
-  sagitta tool show <name[@version]>
-
-  sagitta task review -f workflow.json            validate and show what a workflow does
-  sagitta task create -f workflow.json            register (and approve) a workflow
-  sagitta task edit <task> -f workflow.json       replace a task's workflow
-  sagitta task list [--deleted]
-  sagitta task show <task>
-  sagitta task pause|resume|delete <task>
-  sagitta task run <task> [--wait]                run now
-
-  sagitta run list [--task <task>] [--limit N]    execution history
-  sagitta run show <run>
-  sagitta run cancel <run>
-  sagitta event emit <task> --source NAME --id ID [-f payload.json]
-                                                   deliver a local listener event
-
-  sagitta ops list                                registered operations
-
-Global flags:
-  --home DIR   data directory (default $SAGITTA_HOME or the platform data dir)
-  --json       print structured JSON instead of text
-
-<task> is a task ID or name.
-`
 
 type globals struct {
 	home string
@@ -188,6 +97,47 @@ func splitGlobals(args []string) (globals, []string, error) {
 	return g, rest, nil
 }
 
+// cli is the command tree. Global flags (--home, --json) are not part of it:
+// splitGlobals pulls them out wherever they appear before --.
+type cli struct {
+	Serve      serveCmd      `cmd:"" help:"run the service in the foreground"`
+	Service    serviceCmd    `cmd:"" help:"manage the per-user launch agent (macOS)"`
+	Task       taskCmd       `cmd:"" help:"manage scheduled tasks"`
+	Run        runCmd        `cmd:"" aliases:"runs" help:"execution history"`
+	Event      eventCmd      `cmd:"" help:"deliver a local listener event"`
+	Ops        opsCmd        `cmd:"" help:"registered operations"`
+	Tool       toolCmd       `cmd:"" aliases:"tools" help:"reusable tools"`
+	Draft      draftCmd      `cmd:"" aliases:"drafts" help:"turn plain words into a task"`
+	Provider   providerCmd   `cmd:"" aliases:"providers" help:"model provider accounts"`
+	Source     sourceCmd     `cmd:"" aliases:"sources" help:"fixture sources"`
+	Connection connectionCmd `cmd:"" aliases:"connections" help:"integration sign-in"`
+	CLI        cliCmd        `cmd:"" name:"cli" aliases:"clis" help:"command-line programs workflows can run"`
+	MCP        mcpCmd        `cmd:"" name:"mcp" help:"serve the Sagitta MCP server on stdio"`
+	MCPServer  mcpServerCmd  `cmd:"" name:"mcp-server" aliases:"mcp-servers" help:"MCP servers whose tools workflows can call"`
+	Skill      skillCmd      `cmd:"" aliases:"skills" help:"stored skills"`
+	Install    installCmd    `cmd:"" help:"install optional components"`
+	Uninstall  uninstallCmd  `cmd:"" help:"uninstall optional components"`
+	Web        webCmd        `cmd:"" help:"manage the local dashboard"`
+}
+
+func newCLI() (*cli, *kong.Kong, error) {
+	root := &cli{}
+	home, _ := os.UserHomeDir()
+	p, err := kong.New(root,
+		kong.Name("sagitta"),
+		kong.Description("Global flags, which may appear anywhere before --: --home DIR, --json."),
+		kong.Vars{
+			"defaultLabel":     launchd.DefaultLabel,
+			"defaultWebListen": dashboard.Address,
+			"defaultSkillsDir": filepath.Join(home, ".claude", "skills"),
+		},
+	)
+	if err != nil {
+		return nil, nil, err
+	}
+	return root, p, nil
+}
+
 func main() {
 	// A code step's worker: started by the service under the sandbox, it
 	// talks only over stdin and stdout.
@@ -203,54 +153,74 @@ func main() {
 		fatal(g, err)
 	}
 	if len(args) == 0 || args[0] == "help" || args[0] == "-h" || args[0] == "--help" {
-		fmt.Print(usage)
-		return
+		args = []string{"--help"}
 	}
-	cmd, rest := args[0], args[1:]
-	switch cmd {
+	root, ctx, err := parseCLI(args)
+	if err != nil {
+		fatal(g, err)
+	}
+	cmdPath := commandPath(ctx)
+	switch cmdPath {
 	case "serve":
-		err = serve(g, rest)
-	case "service":
-		err = serviceCmd(g, rest)
-	case "task":
-		err = taskCmd(g, rest)
-	case "run", "runs":
-		err = runCmd(g, rest)
-	case "event":
-		err = eventCmd(g, rest)
-	case "ops":
-		err = opsCmd(g, rest)
-	case "tool", "tools":
-		err = toolCmd(g, rest)
-	case "draft", "drafts":
-		err = draftCmd(g, rest)
-	case "provider", "providers":
-		err = providerCmd(g, rest)
-	case "source", "sources":
-		err = sourceCmd(g, rest)
-	case "connection", "connections":
-		err = connectionCmd(g, rest)
-	case "cli", "clis":
-		err = cliCmd(g, rest)
+		err = runServe(g, &root.Serve)
+	case "service install", "service uninstall", "service status", "service plist":
+		err = runService(g, &root.Service, cmdPath)
+	case "task review", "task create", "task edit", "task list", "task show",
+		"task pause", "task resume", "task delete", "task run":
+		err = runTask(g, &root.Task, cmdPath)
+	case "run list", "run show", "run cancel":
+		err = runRun(g, &root.Run, cmdPath)
+	case "event emit":
+		err = runEvent(g, &root.Event)
+	case "ops list":
+		err = runOps(g, &root.Ops)
+	case "tool review", "tool create", "tool list", "tool show":
+		err = runTool(g, &root.Tool, cmdPath)
+	case "draft create", "draft brief", "draft submit", "draft show", "draft answer",
+		"draft recheck", "draft require", "draft decide", "draft register", "draft test", "draft list":
+		err = runDraft(g, &root.Draft, cmdPath)
+	case "provider add", "provider set", "provider list", "provider remove", "provider discover",
+		"provider inventory", "provider routes", "provider init", "provider check", "provider use-codex":
+		err = runProvider(g, &root.Provider, cmdPath)
+	case "source add", "source list", "source remove":
+		err = runSource(g, &root.Source, cmdPath)
+	case "connection list", "connection set", "connection check", "connection remove":
+		err = runConnection(g, &root.Connection, cmdPath)
+	case "cli list", "cli check":
+		err = runCLI(g, &root.CLI, cmdPath)
 	case "mcp":
-		err = mcpCmd(g, rest)
-	case "mcp-server", "mcp-servers":
-		err = mcpServerCmd(g, rest)
-	case "skill", "skills":
-		err = skillCmd(g, rest)
-	case "install":
-		err = installCmd(g, rest)
-	case "uninstall":
-		err = uninstallWeb(g, rest)
-	case "web":
-		err = webCmd(g, rest)
+		err = runMCP(g, &root.MCP)
+	case "mcp-server review", "mcp-server add", "mcp-server list", "mcp-server show",
+		"mcp-server refresh", "mcp-server remove":
+		err = runMCPServer(g, &root.MCPServer, cmdPath)
+	case "skill review", "skill add", "skill list", "skill show", "skill remove":
+		err = runSkill(g, &root.Skill, cmdPath)
+	case "install skills", "install mcp", "install web":
+		err = runInstall(g, &root.Install, cmdPath)
+	case "uninstall web":
+		err = runUninstall(g, &root.Uninstall)
+	case "web open":
+		err = runWeb(g, &root.Web)
 	default:
-		err = fmt.Errorf("unknown command %q; run `sagitta help`", cmd)
+		err = fmt.Errorf("unknown command %q", cmdPath)
 	}
 	if err != nil {
 		fatal(g, err)
 	}
-	providerHint(g, cmd, rest)
+	providerHint(g, cmdPath)
+}
+
+// commandPath is the canonical command path without positional placeholders,
+// such as "task list" or "mcp-server add".
+func commandPath(ctx *kong.Context) string {
+	var parts []string
+	for _, field := range strings.Fields(ctx.Command()) {
+		if strings.HasPrefix(field, "<") {
+			continue
+		}
+		parts = append(parts, field)
+	}
+	return strings.Join(parts, " ")
 }
 
 func fatal(g globals, err error) {
@@ -269,19 +239,18 @@ func fatal(g globals, err error) {
 
 // ---- service ----
 
-func serve(g globals, args []string) error {
-	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
-	tick := fs.Duration("tick", time.Second, "scheduler interval")
-	modelName := fs.String("model", "config", "default runtime model provider: config (from `sagitta provider`) or fake")
-	grace := fs.Duration("grace", time.Minute, "how late a trigger can be handled and still count as on time")
-	extraCA := fs.String("extra-ca", "", "PEM file of extra certificate authorities to trust for integrations, such as a GitHub Enterprise server's private CA")
-	githubRepository := fs.String("github-webhook-repo", "", "repository whose new PRs the webhook bridge accepts")
-	githubListen := fs.String("github-webhook-listen", "127.0.0.1:47660", "loopback address for the GitHub webhook bridge")
-	webListen := fs.String("web-listen", dashboard.Address, "loopback address for the web dashboard")
-	if err := fs.Parse(args); err != nil {
-		return err
-	}
-	if err := loopbackAddress("tcp4", *webListen); err != nil {
+type serveCmd struct {
+	Tick                time.Duration `default:"1s" help:"scheduler interval"`
+	Model               string        `default:"config" help:"default runtime model provider: config (from sagitta provider) or fake"`
+	Grace               time.Duration `default:"1m" help:"how late a trigger can be handled and still count as on time"`
+	ExtraCA             string        `name:"extra-ca" help:"PEM file of extra certificate authorities to trust for integrations, such as a GitHub Enterprise server's private CA"`
+	GitHubWebhookRepo   string        `name:"github-webhook-repo" help:"repository whose new PRs the webhook bridge accepts"`
+	GitHubWebhookListen string        `name:"github-webhook-listen" default:"127.0.0.1:47660" help:"loopback address for the GitHub webhook bridge"`
+	WebListen           string        `name:"web-listen" default:"${defaultWebListen}" help:"loopback address for the web dashboard"`
+}
+
+func runServe(g globals, c *serveCmd) error {
+	if err := loopbackAddress("tcp4", c.WebListen); err != nil {
 		return fmt.Errorf("--web-listen: %w", err)
 	}
 	if err := os.MkdirAll(g.home, 0o700); err != nil {
@@ -293,12 +262,12 @@ func serve(g globals, args []string) error {
 	logger := log.New(os.Stderr, "sagitta: ", log.LstdFlags)
 
 	var provider model.Provider
-	switch *modelName {
+	switch c.Model {
 	case "config":
 	case "fake":
 		provider = &model.Fake{Usage: model.Usage{InputTokens: 100, OutputTokens: 20, Known: true}}
 	default:
-		return fmt.Errorf("unknown model provider %q (supported: config, fake)", *modelName)
+		return fmt.Errorf("unknown model provider %q (supported: config, fake)", c.Model)
 	}
 
 	st, err := store.Open(filepath.Join(g.home, "sagitta.db"))
@@ -307,17 +276,17 @@ func serve(g globals, args []string) error {
 	}
 	defer st.Close()
 	var code coderun.Config
-	if *extraCA != "" {
-		if code.HTTPClient, err = httpClientWithCA(*extraCA); err != nil {
+	if c.ExtraCA != "" {
+		if code.HTTPClient, err = httpClientWithCA(c.ExtraCA); err != nil {
 			return err
 		}
 	}
-	cfg := core.Config{Store: st, Ops: ops.Builtin(), Provider: provider, Grace: *grace, Logf: logger.Printf, TimeZone: localZone(), Code: code,
+	cfg := core.Config{Store: st, Ops: ops.Builtin(), Provider: provider, Grace: c.Grace, Logf: logger.Printf, TimeZone: localZone(), Code: code,
 		Catalog: catalog.Curated(filepath.Join(g.home, "tools"))}
 	var bridge *webhook.GitHub
 	var bridgeListener net.Listener
-	if *githubRepository != "" {
-		if err := loopbackAddress("tcp", *githubListen); err != nil {
+	if c.GitHubWebhookRepo != "" {
+		if err := loopbackAddress("tcp", c.GitHubWebhookListen); err != nil {
 			return fmt.Errorf("--github-webhook-listen: %w", err)
 		}
 		const secretEnv = "SAGITTA_GITHUB_WEBHOOK_SECRET"
@@ -326,37 +295,37 @@ func serve(g globals, args []string) error {
 		if err := os.Unsetenv(secretEnv); err != nil {
 			return err
 		}
-		bridge, err = webhook.NewGitHub(*githubRepository, secret)
+		bridge, err = webhook.NewGitHub(c.GitHubWebhookRepo, secret)
 		if err != nil {
 			return err
 		}
-		bridgeListener, err = net.Listen("tcp", *githubListen)
+		bridgeListener, err = net.Listen("tcp", c.GitHubWebhookListen)
 		if err != nil {
 			return err
 		}
 		defer bridgeListener.Close()
 		cfg.EventSources = append(cfg.EventSources, bridge.Source())
 	}
-	c := core.New(cfg)
-	if _, err := c.Recover(); err != nil {
+	c2 := core.New(cfg)
+	if _, err := c2.Recover(); err != nil {
 		return err
 	}
 	l, err := service.Listen(g.socket())
 	if err != nil {
 		return err
 	}
-	web := dashboard.New(c, g.home, *webListen)
+	web := dashboard.New(c2, g.home, c.WebListen)
 	defer web.Close()
 	if err := web.Restore(); err != nil {
 		logger.Printf("web dashboard unavailable: %v", err)
 	}
-	srv := &http.Server{Handler: web.LocalControl(service.Handler(c)), ReadHeaderTimeout: 10 * time.Second}
+	srv := &http.Server{Handler: web.LocalControl(service.Handler(c2)), ReadHeaderTimeout: 10 * time.Second}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	var webhookServer *http.Server
 	if bridge != nil {
-		webhookServer = &http.Server{Handler: bridge.Handler(c.DeliverSourceEvent),
+		webhookServer = &http.Server{Handler: bridge.Handler(c2.DeliverSourceEvent),
 			ReadHeaderTimeout: 3 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 10 * time.Second}
 		defer webhookServer.Close()
 		go func() {
@@ -367,7 +336,7 @@ func serve(g globals, args []string) error {
 		}()
 		logger.Printf("GitHub webhook bridge listening on %s", bridgeListener.Addr())
 	}
-	go c.RunScheduler(ctx, *tick)
+	go c2.RunScheduler(ctx, c.Tick)
 	go func() {
 		<-ctx.Done()
 		sctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -377,29 +346,34 @@ func serve(g globals, args []string) error {
 		}
 		_ = srv.Shutdown(sctx)
 	}()
-	logger.Printf("service listening on %s (data %s, model provider %s)", g.socket(), g.home, *modelName)
+	logger.Printf("service listening on %s (data %s, model provider %s)", g.socket(), g.home, c.Model)
 	if err := srv.Serve(l); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}
 	sctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	c.Shutdown(sctx)
+	c2.Shutdown(sctx)
 	_ = os.Remove(g.socket())
 	logger.Printf("service stopped")
 	return nil
 }
 
-func serviceCmd(g globals, args []string) error {
-	if len(args) == 0 {
-		return errors.New("usage: sagitta service install|uninstall|status|plist")
-	}
-	fs := flag.NewFlagSet("service", flag.ContinueOnError)
-	label := fs.String("label", launchd.DefaultLabel, "launch agent label")
-	modelName := fs.String("model", "config", "default runtime model provider for the service")
-	webListen := fs.String("web-listen", dashboard.Address, "loopback address for the web dashboard")
-	if err := fs.Parse(args[1:]); err != nil {
-		return err
-	}
+type serviceCmd struct {
+	Install   serviceInstallCmd   `cmd:"" help:"install the launch agent"`
+	Uninstall serviceUninstallCmd `cmd:"" help:"uninstall the launch agent"`
+	Status    serviceStatusCmd    `cmd:"" help:"show whether the launch agent is loaded"`
+	Plist     servicePlistCmd     `cmd:"" help:"print the launch agent's property list"`
+	Label     string              `default:"${defaultLabel}" help:"launch agent label"`
+	Model     string              `default:"config" help:"default runtime model provider for the service"`
+	WebListen string              `name:"web-listen" default:"${defaultWebListen}" help:"loopback address for the web dashboard"`
+}
+
+type serviceInstallCmd struct{}
+type serviceUninstallCmd struct{}
+type serviceStatusCmd struct{}
+type servicePlistCmd struct{}
+
+func runService(g globals, c *serviceCmd, cmd string) error {
 	exe, err := os.Executable()
 	if err != nil {
 		return err
@@ -407,12 +381,13 @@ func serviceCmd(g globals, args []string) error {
 	if exe, err = filepath.EvalSymlinks(exe); err != nil {
 		return err
 	}
-	extra, err := serviceArgs(*modelName, *webListen)
+	extra, err := serviceArgs(c.Model, c.WebListen)
 	if err != nil {
 		return err
 	}
-	a := launchd.Agent{Label: *label, Executable: exe, Home: g.home, ExtraArgs: extra}
-	switch args[0] {
+	a := launchd.Agent{Label: c.Label, Executable: exe, Home: g.home, ExtraArgs: extra}
+	sub := strings.TrimPrefix(cmd, "service ")
+	switch sub {
 	case "plist":
 		fmt.Print(a.Plist())
 		return nil
@@ -448,7 +423,7 @@ func serviceCmd(g globals, args []string) error {
 		text := fmt.Sprintf("launch agent %s: %v\nservice responding on %s: %v\n", a.Label, yesNo(loaded), g.socket(), yesNo(herr == nil))
 		return emit(g, st, text)
 	}
-	return fmt.Errorf("unknown service command %q", args[0])
+	return fmt.Errorf("unknown service command %q", sub)
 }
 
 // serviceArgs returns the serve flags the launch agent passes on, leaving out
@@ -546,74 +521,84 @@ func readDefinition(path string) (workflow.Definition, error) {
 	return d, nil
 }
 
-// parseFlags parses flags that may appear before or after positionals.
-func parseFlags(fs *flag.FlagSet, args []string) ([]string, error) {
-	var pos []string
-	for {
-		if err := fs.Parse(args); err != nil {
-			return nil, err
-		}
-		args = fs.Args()
-		if len(args) == 0 {
-			return pos, nil
-		}
-		pos = append(pos, args[0])
-		args = args[1:]
-	}
+type taskCmd struct {
+	Review taskReviewCmd `cmd:"" help:"validate and show what a workflow does"`
+	Create taskCreateCmd `cmd:"" help:"register (and approve) a workflow"`
+	Edit   taskEditCmd   `cmd:"" help:"replace a task's workflow"`
+	List   taskListCmd   `cmd:"" help:"list tasks"`
+	Show   taskShowCmd   `cmd:"" help:"show a task"`
+	Pause  taskPauseCmd  `cmd:"" help:"pause a task"`
+	Resume taskResumeCmd `cmd:"" help:"resume a task"`
+	Delete taskDeleteCmd `cmd:"" help:"delete a task"`
+	Run    taskRunCmd    `cmd:"" help:"run now"`
 }
 
-func taskCmd(g globals, args []string) error {
-	if len(args) == 0 {
-		return errors.New("usage: sagitta task review|create|edit|list|show|pause|resume|delete|run")
-	}
-	c := client.New(g.socket())
-	sub := args[0]
-	fs := flag.NewFlagSet("task "+sub, flag.ContinueOnError)
-	file := fs.String("f", "", "workflow definition file (- for stdin)")
-	wait := fs.Bool("wait", false, "wait for the run to finish")
-	deleted := fs.Bool("deleted", false, "include deleted tasks")
-	pos, err := parseFlags(fs, args[1:])
-	if err != nil {
-		return err
-	}
-	needRef := func() (string, error) {
-		if len(pos) != 1 {
-			return "", fmt.Errorf("usage: sagitta task %s <task>", sub)
-		}
-		return url.PathEscape(pos[0]), nil
-	}
+type taskFileCmd struct {
+	File string `name:"f" short:"f" help:"workflow definition file (- for stdin)"`
+}
+
+type taskReviewCmd struct{ taskFileCmd }
+type taskCreateCmd struct{ taskFileCmd }
+type taskEditCmd struct {
+	taskFileCmd
+	Task string `arg:"" help:"task ID or name"`
+}
+type taskListCmd struct {
+	Deleted bool `help:"include deleted tasks"`
+}
+type taskShowCmd struct {
+	Task string `arg:"" help:"task ID or name"`
+}
+type taskPauseCmd struct {
+	Task string `arg:"" help:"task ID or name"`
+}
+type taskResumeCmd struct {
+	Task string `arg:"" help:"task ID or name"`
+}
+type taskDeleteCmd struct {
+	Task string `arg:"" help:"task ID or name"`
+}
+type taskRunCmd struct {
+	Task string `arg:"" help:"task ID or name"`
+	Wait bool   `help:"wait for the run to finish"`
+}
+
+func runTask(g globals, c *taskCmd, cmd string) error {
+	sub := strings.TrimPrefix(cmd, "task ")
+	cl := client.New(g.socket())
 
 	switch sub {
 	case "review":
-		def, err := readDefinition(*file)
+		def, err := readDefinition(c.Review.File)
 		if err != nil {
 			return err
 		}
 		var out struct {
 			Review workflow.Review `json:"review"`
 		}
-		raw, err := c.Do("POST", "/v1/review", nil, service.DefinitionRequest{Definition: def}, &out)
+		raw, err := cl.Do("POST", "/v1/review", nil, service.DefinitionRequest{Definition: def}, &out)
 		if err != nil {
 			return err
 		}
 		return emitRaw(g, raw, func(w io.Writer) { printReview(w, out.Review) })
 	case "create", "edit":
-		def, err := readDefinition(*file)
+		file := c.Create.File
+		if sub == "edit" {
+			file = c.Edit.File
+		}
+		def, err := readDefinition(file)
 		if err != nil {
 			return err
 		}
 		var res core.RegisterResult
 		var raw json.RawMessage
 		if sub == "create" {
-			prepareWorkflowModels(g, c, &def)
-			raw, err = c.Do("POST", "/v1/tasks", nil, service.DefinitionRequest{Definition: def}, &res)
+			prepareWorkflowModels(g, cl, &def)
+			raw, err = cl.Do("POST", "/v1/tasks", nil, service.DefinitionRequest{Definition: def}, &res)
 		} else {
-			ref, rerr := needRef()
-			if rerr != nil {
-				return rerr
-			}
-			prepareWorkflowModels(g, c, &def)
-			raw, err = c.Do("PUT", "/v1/tasks/"+ref, nil, service.DefinitionRequest{Definition: def}, &res)
+			ref := url.PathEscape(c.Edit.Task)
+			prepareWorkflowModels(g, cl, &def)
+			raw, err = cl.Do("PUT", "/v1/tasks/"+ref, nil, service.DefinitionRequest{Definition: def}, &res)
 		}
 		if err != nil {
 			return err
@@ -632,11 +617,11 @@ func taskCmd(g globals, args []string) error {
 		})
 	case "list":
 		q := url.Values{}
-		if *deleted {
+		if c.List.Deleted {
 			q.Set("deleted", "1")
 		}
 		var ts []store.Task
-		raw, err := c.Do("GET", "/v1/tasks", q, nil, &ts)
+		raw, err := cl.Do("GET", "/v1/tasks", q, nil, &ts)
 		if err != nil {
 			return err
 		}
@@ -653,17 +638,14 @@ func taskCmd(g globals, args []string) error {
 			tw.Flush()
 		})
 	case "show":
-		ref, err := needRef()
-		if err != nil {
-			return err
-		}
+		ref := url.PathEscape(c.Show.Task)
 		var v core.TaskView
-		raw, err := c.Do("GET", "/v1/tasks/"+ref, nil, nil, &v)
+		raw, err := cl.Do("GET", "/v1/tasks/"+ref, nil, nil, &v)
 		if err != nil {
 			return err
 		}
 		var runs []store.Run
-		_, _ = c.Do("GET", "/v1/runs", url.Values{"task": {v.ID}, "limit": {"5"}}, nil, &runs)
+		_, _ = cl.Do("GET", "/v1/runs", url.Values{"task": {v.ID}, "limit": {"5"}}, nil, &runs)
 		return emitRaw(g, raw, func(w io.Writer) {
 			fmt.Fprintf(w, "Task %s (%s)\n", v.Name, v.ID)
 			fmt.Fprintf(w, "  status:    %s\n", v.Status)
@@ -691,19 +673,25 @@ func taskCmd(g globals, args []string) error {
 			}
 		})
 	case "pause", "resume", "delete":
-		ref, err := needRef()
-		if err != nil {
-			return err
+		var name string
+		switch sub {
+		case "pause":
+			name = c.Pause.Task
+		case "resume":
+			name = c.Resume.Task
+		case "delete":
+			name = c.Delete.Task
 		}
+		ref := url.PathEscape(name)
 		method, path := "POST", "/v1/tasks/"+ref+"/"+sub
 		if sub == "delete" {
 			method, path = "DELETE", "/v1/tasks/"+ref
 		}
 		if sub == "resume" {
-			prepareSavedTask(g, c, ref)
+			prepareSavedTask(g, cl, ref)
 		}
 		var t store.Task
-		raw, err := c.Do(method, path, nil, nil, &t)
+		raw, err := cl.Do(method, path, nil, nil, &t)
 		if err != nil {
 			return err
 		}
@@ -720,22 +708,19 @@ func taskCmd(g globals, args []string) error {
 			}
 		})
 	case "run":
-		ref, err := needRef()
-		if err != nil {
-			return err
-		}
-		prepareSavedTask(g, c, ref)
+		ref := url.PathEscape(c.Run.Task)
+		prepareSavedTask(g, cl, ref)
 		q := url.Values{}
-		if *wait {
+		if c.Run.Wait {
 			q.Set("wait", "1")
 		}
 		var r store.Run
-		raw, err := c.Do("POST", "/v1/tasks/"+ref+"/run", q, nil, &r)
+		raw, err := cl.Do("POST", "/v1/tasks/"+ref+"/run", q, nil, &r)
 		if err != nil {
 			return err
 		}
 		return emitRaw(g, raw, func(w io.Writer) {
-			if *wait {
+			if c.Run.Wait {
 				printRun(w, r)
 				return
 			}
@@ -749,27 +734,27 @@ func taskCmd(g globals, args []string) error {
 	return fmt.Errorf("unknown task command %q", sub)
 }
 
-func eventCmd(g globals, args []string) error {
+type eventCmd struct {
+	Emit eventEmitCmd `cmd:"" help:"deliver a local listener event"`
+}
+
+type eventEmitCmd struct {
+	Task   string `arg:"" help:"task ID or name"`
+	Source string `help:"the task's listener source name"`
+	ID     string `name:"id" help:"the producer's stable event ID"`
+	File   string `name:"f" short:"f" help:"an optional JSON payload object (- for stdin)"`
+}
+
+func runEvent(g globals, c *eventCmd) error {
 	const usage = "usage: sagitta event emit <task> --source NAME --id ID [-f payload.json]"
-	if len(args) == 0 || args[0] != "emit" {
+	if c.Emit.Source == "" || c.Emit.ID == "" {
 		return errors.New(usage)
 	}
-	fs := flag.NewFlagSet("event emit", flag.ContinueOnError)
-	source := fs.String("source", "", "the task's listener source name")
-	id := fs.String("id", "", "the producer's stable event ID")
-	file := fs.String("f", "", "an optional JSON payload object (- for stdin)")
-	pos, err := parseFlags(fs, args[1:])
-	if err != nil {
-		return err
-	}
-	if len(pos) != 1 || *source == "" || *id == "" {
-		return errors.New(usage)
-	}
-	req := service.EventRequest{Source: *source, Item: workflow.EventItem{ID: *id}}
-	if *file != "" {
+	req := service.EventRequest{Source: c.Emit.Source, Item: workflow.EventItem{ID: c.Emit.ID}}
+	if c.Emit.File != "" {
 		var input io.Reader = os.Stdin
-		if *file != "-" {
-			f, err := os.Open(*file)
+		if c.Emit.File != "-" {
+			f, err := os.Open(c.Emit.File)
 			if err != nil {
 				return err
 			}
@@ -786,45 +771,54 @@ func eventCmd(g globals, args []string) error {
 		}
 	}
 	var receipt core.EventReceipt
-	raw, err := client.New(g.socket()).Do("POST", "/v1/tasks/"+url.PathEscape(pos[0])+"/events", nil, req, &receipt)
+	raw, err := client.New(g.socket()).Do("POST", "/v1/tasks/"+url.PathEscape(c.Emit.Task)+"/events", nil, req, &receipt)
 	if err != nil {
 		return err
 	}
 	return emitRaw(g, raw, func(w io.Writer) {
 		switch {
 		case receipt.Run != nil:
-			fmt.Fprintf(w, "Accepted event %s, run %s.\n", *id, receipt.Run.ID)
+			fmt.Fprintf(w, "Accepted event %s, run %s.\n", c.Emit.ID, receipt.Run.ID)
 		case receipt.Status == "queued":
-			fmt.Fprintf(w, "Queued event %s; it runs after the active run finishes.\n", *id)
+			fmt.Fprintf(w, "Queued event %s; it runs after the active run finishes.\n", c.Emit.ID)
 		default:
-			fmt.Fprintf(w, "Event %s was already received.\n", *id)
+			fmt.Fprintf(w, "Event %s was already received.\n", c.Emit.ID)
 		}
 	})
 }
 
 // ---- runs ----
 
-func runCmd(g globals, args []string) error {
-	if len(args) == 0 {
-		return errors.New("usage: sagitta run list|show|cancel")
-	}
-	c := client.New(g.socket())
-	sub := args[0]
-	fs := flag.NewFlagSet("run "+sub, flag.ContinueOnError)
-	task := fs.String("task", "", "only runs of this task (ID or name)")
-	limit := fs.Int("limit", 20, "maximum runs to list")
-	pos, err := parseFlags(fs, args[1:])
-	if err != nil {
-		return err
-	}
+type runCmd struct {
+	List   runListCmd   `cmd:"" help:"execution history"`
+	Show   runShowCmd   `cmd:"" help:"show a run"`
+	Cancel runCancelCmd `cmd:"" help:"cancel a run"`
+}
+
+type runListCmd struct {
+	Task  string `help:"only runs of this task (ID or name)"`
+	Limit int    `default:"20" help:"maximum runs to list"`
+}
+
+type runShowCmd struct {
+	Run string `arg:"" help:"run ID"`
+}
+
+type runCancelCmd struct {
+	Run string `arg:"" help:"run ID"`
+}
+
+func runRun(g globals, c *runCmd, cmd string) error {
+	sub := strings.TrimPrefix(cmd, "run ")
+	cl := client.New(g.socket())
 	switch sub {
 	case "list":
-		q := url.Values{"limit": {fmt.Sprint(*limit)}}
-		if *task != "" {
-			q.Set("task", *task)
+		q := url.Values{"limit": {fmt.Sprint(c.List.Limit)}}
+		if c.List.Task != "" {
+			q.Set("task", c.List.Task)
 		}
 		var runs []store.Run
-		raw, err := c.Do("GET", "/v1/runs", q, nil, &runs)
+		raw, err := cl.Do("GET", "/v1/runs", q, nil, &runs)
 		if err != nil {
 			return err
 		}
@@ -836,16 +830,18 @@ func runCmd(g globals, args []string) error {
 			printRuns(w, runs, "")
 		})
 	case "show", "cancel":
-		if len(pos) != 1 {
-			return fmt.Errorf("usage: sagitta run %s <run>", sub)
+		name := c.Show.Run
+		if sub == "cancel" {
+			name = c.Cancel.Run
 		}
-		id := url.PathEscape(pos[0])
+		id := url.PathEscape(name)
 		var r store.Run
 		var raw json.RawMessage
+		var err error
 		if sub == "show" {
-			raw, err = c.Do("GET", "/v1/runs/"+id, nil, nil, &r)
+			raw, err = cl.Do("GET", "/v1/runs/"+id, nil, nil, &r)
 		} else {
-			raw, err = c.Do("POST", "/v1/runs/"+id+"/cancel", nil, nil, &r)
+			raw, err = cl.Do("POST", "/v1/runs/"+id+"/cancel", nil, nil, &r)
 		}
 		if err != nil {
 			return err
@@ -861,10 +857,13 @@ func runCmd(g globals, args []string) error {
 	return fmt.Errorf("unknown run command %q", sub)
 }
 
-func opsCmd(g globals, args []string) error {
-	if len(args) == 0 || args[0] != "list" {
-		return errors.New("usage: sagitta ops list")
-	}
+type opsCmd struct {
+	List opsListCmd `cmd:"" help:"registered operations"`
+}
+
+type opsListCmd struct{}
+
+func runOps(g globals, c *opsCmd) error {
 	var specs []workflow.OpSpec
 	raw, err := client.New(g.socket()).Do("GET", "/v1/ops", nil, nil, &specs)
 	if err != nil {

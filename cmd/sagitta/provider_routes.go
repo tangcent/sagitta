@@ -3,7 +3,6 @@ package main
 import (
 	"encoding/json"
 	"errors"
-	"flag"
 	"fmt"
 	"io"
 	"os"
@@ -14,10 +13,9 @@ import (
 	"github.com/tangcent/sagitta/internal/service"
 )
 
-func providerInventoryCmd(g globals, args []string) error {
-	if len(args) != 0 {
-		return errors.New("usage: sagitta provider inventory")
-	}
+type providerInventoryCmd struct{}
+
+func runProviderInventory(g globals, c *providerInventoryCmd) error {
 	var inventory core.ProviderInventory
 	raw, err := client.New(g.socket()).Do("GET", "/v1/providers/inventory", nil, nil, &inventory)
 	if err != nil {
@@ -26,19 +24,15 @@ func providerInventoryCmd(g globals, args []string) error {
 	return emitRaw(g, raw, func(w io.Writer) { printProviderInventory(w, inventory) })
 }
 
-func providerRoutesCmd(g globals, args []string) error {
-	fs := flag.NewFlagSet("provider routes", flag.ContinueOnError)
-	file := fs.String("file", "", "replace both route orders with a JSON file")
-	if err := fs.Parse(args); err != nil {
-		return err
-	}
-	if fs.NArg() != 0 {
-		return errors.New("usage: sagitta provider routes [--file routes.json]")
-	}
-	c := client.New(g.socket())
+type providerRoutesCmd struct {
+	File string `help:"replace both route orders with a JSON file"`
+}
+
+func runProviderRoutes(g globals, c *providerRoutesCmd) error {
+	cl := client.New(g.socket())
 	var routes core.ProviderRoutes
-	if *file != "" {
-		input, err := os.Open(*file)
+	if c.File != "" {
+		input, err := os.Open(c.File)
 		if err != nil {
 			return err
 		}
@@ -51,28 +45,24 @@ func providerRoutesCmd(g globals, args []string) error {
 		if err := decoder.Decode(new(any)); err != io.EOF {
 			return errors.New("routes file must contain one JSON object")
 		}
-		if _, err := c.Do("PUT", "/v1/providers/routes", nil, routes, nil); err != nil {
+		if _, err := cl.Do("PUT", "/v1/providers/routes", nil, routes, nil); err != nil {
 			return err
 		}
 	}
-	raw, err := c.Do("GET", "/v1/providers/routes", nil, nil, &routes)
+	raw, err := cl.Do("GET", "/v1/providers/routes", nil, nil, &routes)
 	if err != nil {
 		return err
 	}
 	return emitRaw(g, raw, func(w io.Writer) { printProviderRoutes(w, routes) })
 }
 
-func providerInitCmd(g globals, args []string) error {
-	fs := flag.NewFlagSet("provider init", flag.ContinueOnError)
-	apply := fs.Bool("apply", false, "save the previewed route proposal, or generate and save one")
-	if err := fs.Parse(args); err != nil {
-		return err
-	}
-	if fs.NArg() != 0 {
-		return errors.New("usage: sagitta provider init [--apply]")
-	}
+type providerInitCmd struct {
+	Apply bool `help:"save the previewed route proposal, or generate and save one"`
+}
+
+func runProviderInit(g globals, c *providerInitCmd) error {
 	var init core.ProviderInitialization
-	raw, err := client.New(g.socket()).Do("POST", "/v1/providers/init", nil, service.ProviderInitRequest{Apply: *apply}, &init)
+	raw, err := client.New(g.socket()).Do("POST", "/v1/providers/init", nil, service.ProviderInitRequest{Apply: c.Apply}, &init)
 	if err != nil {
 		return err
 	}

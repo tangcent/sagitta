@@ -1,7 +1,6 @@
 package main
 
 import (
-	"errors"
 	"fmt"
 	"io"
 	"net/url"
@@ -12,18 +11,24 @@ import (
 	"github.com/tangcent/sagitta/internal/cliint"
 )
 
-func cliCmd(g globals, args []string) error {
-	if len(args) == 0 {
-		return errors.New("usage: sagitta cli list|check <name>")
-	}
-	c := client.New(g.socket())
-	switch args[0] {
+type cliCmd struct {
+	List  cliListCmd  `cmd:"" help:"show the command-line programs workflows can run (gh) and their sign-in"`
+	Check cliCheckCmd `cmd:"" help:"check one from the service, where runs use it"`
+}
+
+type cliListCmd struct{}
+
+type cliCheckCmd struct {
+	Name string `arg:"" help:"program name"`
+}
+
+func runCLI(g globals, c *cliCmd, cmd string) error {
+	sub := strings.TrimPrefix(cmd, "cli ")
+	cl := client.New(g.socket())
+	switch sub {
 	case "list":
-		if len(args) != 1 {
-			return errors.New("usage: sagitta cli list")
-		}
 		var ss []cliint.Status
-		raw, err := c.Do("GET", "/v1/clis", nil, nil, &ss)
+		raw, err := cl.Do("GET", "/v1/clis", nil, nil, &ss)
 		if err != nil {
 			return err
 		}
@@ -40,11 +45,8 @@ func cliCmd(g globals, args []string) error {
 			tw.Flush()
 		})
 	case "check":
-		if len(args) != 2 {
-			return errors.New("usage: sagitta cli check <name>")
-		}
 		var s cliint.Status
-		raw, err := c.Do("POST", "/v1/clis/"+url.PathEscape(args[1])+"/check", nil, nil, &s)
+		raw, err := cl.Do("POST", "/v1/clis/"+url.PathEscape(c.Check.Name)+"/check", nil, nil, &s)
 		if err != nil {
 			return err
 		}
@@ -62,5 +64,5 @@ func cliCmd(g globals, args []string) error {
 			}
 		})
 	}
-	return fmt.Errorf("unknown cli command %q; use list or check", args[0])
+	return fmt.Errorf("unknown cli command %q; use list or check", sub)
 }

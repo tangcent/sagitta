@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -23,18 +22,21 @@ func interactive(g globals) bool {
 		isatty.IsTerminal(os.Stdout.Fd()) && isatty.IsTerminal(os.Stderr.Fd())
 }
 
-func providerHint(g globals, cmd string, args []string) {
-	if !interactive(g) || len(args) == 0 {
+func providerHint(g globals, command string) {
+	if !interactive(g) {
 		return
 	}
-	switch cmd {
-	case "task", "run", "runs", "draft", "tool", "tools", "source", "sources",
-		"connection", "connections", "cli", "clis", "mcp-server", "mcp-servers", "skill", "skills":
-		if args[0] != "list" && args[0] != "show" {
+	parts := strings.Fields(command)
+	if len(parts) != 2 {
+		return
+	}
+	switch parts[0] {
+	case "task", "run", "draft", "tool", "source", "connection", "cli", "mcp-server", "skill":
+		if parts[1] != "list" && parts[1] != "show" {
 			return
 		}
 	case "ops":
-		if args[0] != "list" {
+		if parts[1] != "list" {
 			return
 		}
 	default:
@@ -128,19 +130,20 @@ func renderProviderGuidance(c *client.Client, guidance core.ProviderGuidance, pa
 	}
 }
 
-func providerCheckCmd(g globals, args []string) error {
-	if len(args) > 1 {
-		return errors.New("usage: sagitta provider check [name]")
-	}
+type providerCheckCmd struct {
+	Name string `arg:"" optional:"" help:"provider name"`
+}
+
+func runProviderCheck(g globals, c *providerCheckCmd) error {
 	var req service.ProviderGuidanceRequest
-	if len(args) == 1 {
-		req.Provider = args[0]
+	if c.Name != "" {
+		req.Provider = c.Name
 	}
-	c := client.New(g.socket())
+	cl := client.New(g.socket())
 	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 	defer cancel()
 	var guidance core.ProviderGuidance
-	raw, err := c.DoContext(ctx, "POST", "/v1/providers/guidance", nil, req, &guidance)
+	raw, err := cl.DoContext(ctx, "POST", "/v1/providers/guidance", nil, req, &guidance)
 	if err != nil {
 		return err
 	}
@@ -156,16 +159,17 @@ func providerCheckCmd(g globals, args []string) error {
 	})
 }
 
-func providerUseCodexCmd(g globals, args []string) error {
-	if len(args) != 1 {
-		return errors.New("usage: sagitta provider use-codex <approved-offer.json or ->")
-	}
+type providerUseCodexCmd struct {
+	Offer string `arg:"" help:"approved-offer.json or -"`
+}
+
+func runProviderUseCodex(g globals, c *providerUseCodexCmd) error {
 	var data []byte
 	var err error
-	if args[0] == "-" {
+	if c.Offer == "-" {
 		data, err = io.ReadAll(os.Stdin)
 	} else {
-		data, err = os.ReadFile(args[0])
+		data, err = os.ReadFile(c.Offer)
 	}
 	if err != nil {
 		return err
@@ -174,11 +178,11 @@ func providerUseCodexCmd(g globals, args []string) error {
 	if err := json.Unmarshal(data, &guidance); err != nil {
 		return fmt.Errorf("invalid provider offer: %w", err)
 	}
-	c := client.New(g.socket())
+	cl := client.New(g.socket())
 	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 	defer cancel()
 	var settings core.ProviderSettings
-	raw, err := c.DoContext(ctx, "POST", "/v1/providers/use-codex", nil, guidance, &settings)
+	raw, err := cl.DoContext(ctx, "POST", "/v1/providers/use-codex", nil, guidance, &settings)
 	if err != nil {
 		return err
 	}

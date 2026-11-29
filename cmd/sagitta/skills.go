@@ -2,8 +2,6 @@ package main
 
 import (
 	"encoding/json"
-	"errors"
-	"flag"
 	"fmt"
 	"io"
 	"net/url"
@@ -17,36 +15,53 @@ import (
 	"github.com/tangcent/sagitta/internal/service"
 )
 
-func skillCmd(g globals, args []string) error {
+type skillCmd struct {
+	Review skillReviewCmd `cmd:"" help:"check an installed skill without storing it"`
+	Add    skillAddCmd    `cmd:"" help:"store a copy of an installed skill for workflows to use"`
+	List   skillListCmd   `cmd:"" help:"show stored skills, or the skills installed for your agents"`
+	Show   skillShowCmd   `cmd:"" help:"show a stored version, or print one of its files"`
+	Remove skillRemoveCmd `cmd:"" help:"remove a skill"`
+}
+
+type skillReviewCmd struct {
+	Folder string `arg:"" help:"skill folder"`
+	Name   string `help:"store the skill under this name instead of the one in its SKILL.md"`
+}
+
+type skillAddCmd struct {
+	Folder string `arg:"" help:"skill folder"`
+	Name   string `help:"store the skill under this name instead of the one in its SKILL.md"`
+}
+
+type skillListCmd struct {
+	Available bool `help:"list the skills installed for agent clients, and which are stored"`
+}
+
+type skillShowCmd struct {
+	Name string `arg:"" help:"name[@version]"`
+	File string `help:"print one stored file, as code steps read it"`
+}
+
+type skillRemoveCmd struct {
+	Name string `arg:"" help:"skill name"`
+}
+
+func runSkill(g globals, c *skillCmd, cmd string) error {
 	const usageLine = "usage: sagitta skill review|add <folder> [--name N] | list [--available] | show <name>[@version] [--file <path>] | remove <name>"
-	if len(args) == 0 {
-		return errors.New(usageLine)
-	}
-	c := client.New(g.socket())
-	sub := args[0]
-	fs := flag.NewFlagSet("skill "+sub, flag.ContinueOnError)
-	name := fs.String("name", "", "store the skill under this name instead of the one in its SKILL.md")
-	available := fs.Bool("available", false, "list the skills installed for agent clients, and which are stored")
-	file := fs.String("file", "", "print one stored file, as code steps read it")
-	pos, err := parseFlags(fs, args[1:])
-	if err != nil {
-		return err
-	}
+	sub := strings.TrimPrefix(cmd, "skill ")
+	cl := client.New(g.socket())
 	switch sub {
 	case "list":
-		if len(pos) != 0 {
-			return errors.New(usageLine)
-		}
-		if *available {
+		if c.List.Available {
 			var as []core.AvailableSkill
-			raw, err := c.Do("GET", "/v1/skills/available", nil, nil, &as)
+			raw, err := cl.Do("GET", "/v1/skills/available", nil, nil, &as)
 			if err != nil {
 				return err
 			}
 			return emitRaw(g, raw, func(w io.Writer) { printAvailableSkills(w, as) })
 		}
 		var ss []core.SkillView
-		raw, err := c.Do("GET", "/v1/skills", nil, nil, &ss)
+		raw, err := cl.Do("GET", "/v1/skills", nil, nil, &ss)
 		if err != nil {
 			return err
 		}
@@ -67,31 +82,29 @@ func skillCmd(g globals, args []string) error {
 			tw.Flush()
 		})
 	case "review", "add":
-		if len(pos) != 1 {
-			return errors.New(usageLine)
+		folder, name := c.Review.Folder, c.Review.Name
+		if sub == "add" {
+			folder, name = c.Add.Folder, c.Add.Name
 		}
 		// The service does not share this folder's working directory.
-		dir, err := filepath.Abs(pos[0])
+		dir, err := filepath.Abs(folder)
 		if err != nil {
 			return err
 		}
-		req := service.SkillRequest{Dir: dir, Name: *name}
+		req := service.SkillRequest{Dir: dir, Name: name}
 		var v core.SkillView
 		var raw json.RawMessage
 		if sub == "review" {
-			raw, err = c.Do("POST", "/v1/skills/review", nil, req, &v)
+			raw, err = cl.Do("POST", "/v1/skills/review", nil, req, &v)
 		} else {
-			raw, err = c.Do("POST", "/v1/skills", nil, req, &v)
+			raw, err = cl.Do("POST", "/v1/skills", nil, req, &v)
 		}
 		if err != nil {
 			return err
 		}
 		return emitRaw(g, raw, func(w io.Writer) { printSkill(w, sub, v) })
 	case "show":
-		if len(pos) != 1 {
-			return errors.New(usageLine)
-		}
-		n, ver, _ := strings.Cut(pos[0], "@")
+		n, ver, _ := strings.Cut(c.Show.Name, "@")
 		q := url.Values{}
 		if ver != "" {
 			if _, err := strconv.Atoi(ver); err != nil {
@@ -99,31 +112,28 @@ func skillCmd(g globals, args []string) error {
 			}
 			q.Set("version", ver)
 		}
-		if *file != "" {
-			q.Set("path", *file)
+		if c.Show.File != "" {
+			q.Set("path", c.Show.File)
 			var f core.SkillFileView
-			raw, err := c.Do("GET", "/v1/skills/"+url.PathEscape(n)+"/file", q, nil, &f)
+			raw, err := cl.Do("GET", "/v1/skills/"+url.PathEscape(n)+"/file", q, nil, &f)
 			if err != nil {
 				return err
 			}
 			return emitRaw(g, raw, func(w io.Writer) { fmt.Fprint(w, f.Content) })
 		}
 		var v core.SkillView
-		raw, err := c.Do("GET", "/v1/skills/"+url.PathEscape(n), q, nil, &v)
+		raw, err := cl.Do("GET", "/v1/skills/"+url.PathEscape(n), q, nil, &v)
 		if err != nil {
 			return err
 		}
 		return emitRaw(g, raw, func(w io.Writer) { printSkill(w, sub, v) })
 	case "remove":
-		if len(pos) != 1 {
-			return errors.New(usageLine)
-		}
-		raw, err := c.Do("DELETE", "/v1/skills/"+url.PathEscape(pos[0]), nil, nil, nil)
+		raw, err := cl.Do("DELETE", "/v1/skills/"+url.PathEscape(c.Remove.Name), nil, nil, nil)
 		if err != nil {
 			return err
 		}
 		return emitRaw(g, raw, func(w io.Writer) {
-			fmt.Fprintf(w, "Removed skill %s. New workflows cannot use it; tasks that already use it keep the copy they were approved with.\n", pos[0])
+			fmt.Fprintf(w, "Removed skill %s. New workflows cannot use it; tasks that already use it keep the copy they were approved with.\n", c.Remove.Name)
 		})
 	}
 	return fmt.Errorf("unknown skill command %q; %s", sub, usageLine)

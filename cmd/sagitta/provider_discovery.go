@@ -1,7 +1,6 @@
 package main
 
 import (
-	"errors"
 	"fmt"
 	"io"
 	"text/tabwriter"
@@ -10,10 +9,9 @@ import (
 	"github.com/tangcent/sagitta/internal/model"
 )
 
-func providerDiscoverCmd(g globals, args []string) error {
-	if len(args) != 0 {
-		return errors.New("usage: sagitta provider discover")
-	}
+type providerDiscoverCmd struct{}
+
+func runProviderDiscover(g globals, c *providerDiscoverCmd) error {
 	var clients []model.LocalClientStatus
 	raw, err := client.New(g.socket()).Do("GET", "/v1/providers/discover", nil, nil, &clients)
 	if err != nil {

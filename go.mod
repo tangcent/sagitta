@@ -3,6 +3,7 @@ module github.com/tangcent/sagitta
 go 1.26.0
 
 require (
+	github.com/alecthomas/kong v1.17.0
 	github.com/anthropics/anthropic-sdk-go/v2 v2.15.0
 	github.com/dop251/goja v0.0.0-20261031103838-cf2ff0ec0b31
 	github.com/mattn/go-isatty v0.0.24

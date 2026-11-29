@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"context"
 	"errors"
-	"flag"
 	"fmt"
 	"io"
 	"os"
@@ -254,52 +253,45 @@ func confirmModel(p *cliPrompter, fallback string) (string, error) {
 	}
 }
 
-func providerAddCmd(g globals, args []string) error {
-	if len(args) == 0 {
-		return errors.New("usage: sagitta provider add anthropic|deepseek|codex [--name N] [--key TOKEN] [--key-ref REF] [--model M]")
-	}
-	providerType := args[0]
+type providerAddCmd struct {
+	Type    string `arg:"" help:"provider type: anthropic, deepseek, or codex"`
+	Name    string `help:"provider name (default: a unique name based on the type)"`
+	Key     string `help:"inline API token; stored outside the provider list"`
+	KeyRef  string `name:"key-ref" help:"where the API key lives: env:NAME or keychain:SERVICE"`
+	BaseURL string `name:"base-url" help:"API endpoint override"`
+	Model   string `help:"model ID (default: confirm from the provider's model list)"`
+	Effort  string `help:"reasoning effort"`
+	CLIPath string `name:"cli-path" help:"absolute path to the Codex CLI"`
+	Planner bool   `help:"use this provider to plan tasks in the service"`
+	Runtime bool   `help:"use this provider for model steps by default"`
+}
+
+func runProviderAdd(g globals, c *providerAddCmd) error {
+	providerType := c.Type
 	switch providerType {
 	case "anthropic", "deepseek", "codex":
 	default:
 		return fmt.Errorf("unsupported provider type %q (supported: anthropic, deepseek, codex)", providerType)
 	}
-	fs := flag.NewFlagSet("provider add", flag.ContinueOnError)
-	name := fs.String("name", "", "provider name (default: a unique name based on the type)")
-	key := fs.String("key", "", "inline API token; stored outside the provider list")
-	keyRef := fs.String("key-ref", "", "where the API key lives: env:NAME or keychain:SERVICE")
-	baseURL := fs.String("base-url", "", "API endpoint override")
-	modelName := fs.String("model", "", "model ID (default: confirm from the provider's model list)")
-	effort := fs.String("effort", "", "reasoning effort")
-	cliPath := fs.String("cli-path", "", "absolute path to the Codex CLI")
-	asPlanner := fs.Bool("planner", false, "use this provider to plan tasks in the service")
-	asRuntime := fs.Bool("runtime", false, "use this provider for model steps by default")
-	pos, err := parseFlags(fs, args[1:])
-	if err != nil {
-		return err
-	}
-	if len(pos) != 0 {
-		return errors.New("provider add takes exactly one provider type")
-	}
 	p := newCLIPrompter()
-	token, err := readProviderToken(g, p, providerType, *keyRef, *key)
+	token, err := readProviderToken(g, p, providerType, c.KeyRef, c.Key)
 	if err != nil {
 		return err
 	}
-	chosen, err := chooseModel(context.Background(), g, p, providerType, *baseURL, token, *modelName)
+	chosen, err := chooseModel(context.Background(), g, p, providerType, c.BaseURL, token, c.Model)
 	if err != nil {
 		return err
 	}
-	c := client.New(g.socket())
+	cl := client.New(g.socket())
 	req := service.ProviderRequest{
 		ProviderConfig: core.ProviderConfig{
-			Name: *name, Type: providerType, Model: chosen, Effort: *effort,
-			APIKeyRef: *keyRef, BaseURL: *baseURL, CLIPath: *cliPath,
+			Name: c.Name, Type: providerType, Model: chosen, Effort: c.Effort,
+			APIKeyRef: c.KeyRef, BaseURL: c.BaseURL, CLIPath: c.CLIPath,
 		},
-		Token: token, Planner: *asPlanner, Runtime: *asRuntime,
+		Token: token, Planner: c.Planner, Runtime: c.Runtime,
 	}
 	var ps core.ProviderSettings
-	raw, err := c.Do("POST", "/v1/providers", nil, req, &ps)
+	raw, err := cl.Do("POST", "/v1/providers", nil, req, &ps)
 	if err != nil {
 		return err
 	}
@@ -309,5 +301,5 @@ func providerAddCmd(g globals, args []string) error {
 	}); err != nil {
 		return err
 	}
-	return confirmProviderRoles(g, c, p)
+	return confirmProviderRoles(g, cl, p)
 }

@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
-	"flag"
 	"fmt"
 	"io"
 	"net/url"
@@ -24,62 +23,107 @@ import (
 	"github.com/tangcent/sagitta/internal/workflow"
 )
 
-func draftCmd(g globals, args []string) error {
-	if len(args) == 0 {
-		return errors.New("usage: sagitta draft create|show|list|answer|brief|submit|require|decide|recheck|register|test")
-	}
-	c := client.New(g.socket())
-	sub := args[0]
-	fs := flag.NewFlagSet("draft "+sub, flag.ContinueOnError)
-	request := fs.String("request", "", "what the task should do, in plain words")
-	task := fs.String("task", "", "edit this existing task (ID or name)")
-	revision := fs.Int("revision", 0, "the draft revision you last saw")
-	text := fs.String("text", "", "your answer, or the change you want")
-	plannerMode := fs.String("planner", "", "who plans: service (the configured planner provider) or agent (your agent session); default service if one is configured")
-	file := fs.String("f", "", "workflow JSON file to submit (- for stdin)")
-	summary := fs.String("summary", "", "two or three plain sentences for the person approving the task")
-	capability := fs.String("capability", "", "for require: the catalog entry or capability the task needs")
-	reason := fs.String("reason", "", "for require: why the task needs it")
-	choose := fs.String("choose", "", "for decide: the candidate to install")
-	decline := fs.Bool("decline", false, "for decide: decline installing anything, so the task is planned without it")
-	allowWrites := fs.Bool("allow-writes", false, "for test: allow real external writes for the reviewed --revision")
-	var toolFiles listFlag
-	fs.Var(&toolFiles, "tool", "a reusable tool JSON file proposed with the workflow (repeatable)")
-	pos, err := parseFlags(fs, args[1:])
-	if err != nil {
-		return err
-	}
-	one := func() (string, error) {
-		if len(pos) != 1 {
-			return "", fmt.Errorf("usage: sagitta draft %s <draft>", sub)
-		}
-		return url.PathEscape(pos[0]), nil
-	}
-	needRevision := func() error {
-		if *revision <= 0 {
+type draftCmd struct {
+	Create   draftCreateCmd   `cmd:"" help:"start a task from plain words"`
+	Brief    draftBriefCmd    `cmd:"" help:"what your agent session needs to plan the draft"`
+	Submit   draftSubmitCmd   `cmd:"" help:"submit the workflow your agent session planned"`
+	Show     draftShowCmd     `cmd:"" help:"show a draft"`
+	Answer   draftAnswerCmd   `cmd:"" help:"answer a question or ask for a change"`
+	Recheck  draftRecheckCmd  `cmd:"" help:"check again the sign-in or install a draft is waiting for"`
+	Require  draftRequireCmd  `cmd:"" help:"ask for a capability that is not installed"`
+	Decide   draftDecideCmd   `cmd:"" help:"choose what to install, or decline"`
+	Register draftRegisterCmd `cmd:"" help:"approve and register the reviewed workflow"`
+	Test     draftTestCmd     `cmd:"" help:"run a guarded test of the reviewed workflow"`
+	List     draftListCmd     `cmd:"" help:"list drafts"`
+}
+
+type draftCreateCmd struct {
+	Words   []string `arg:"" optional:"" help:"what the task should do, in plain words"`
+	Request string   `help:"what the task should do, in plain words"`
+	Task    string   `help:"edit this existing task (ID or name)"`
+	Planner string   `help:"who plans: service (the configured planner provider) or agent (your agent session); default service if one is configured"`
+}
+
+type draftBriefCmd struct {
+	Draft string `arg:"" help:"draft ID"`
+}
+
+type draftSubmitCmd struct {
+	Draft    string   `arg:"" help:"draft ID"`
+	Revision int      `help:"the draft revision you last saw"`
+	File     string   `name:"f" short:"f" help:"workflow JSON file to submit (- for stdin)"`
+	Summary  string   `help:"two or three plain sentences for the person approving the task"`
+	Tool     []string `name:"tool" sep:"none" help:"a reusable tool JSON file proposed with the workflow (repeatable)"`
+}
+
+type draftShowCmd struct {
+	Draft string `arg:"" help:"draft ID"`
+}
+
+type draftAnswerCmd struct {
+	Draft    string `arg:"" help:"draft ID"`
+	Revision int    `help:"the draft revision you last saw"`
+	Text     string `help:"your answer, or the change you want"`
+}
+
+type draftRecheckCmd struct {
+	Draft    string `arg:"" help:"draft ID"`
+	Revision int    `help:"the draft revision you last saw"`
+}
+
+type draftRequireCmd struct {
+	Draft      string `arg:"" help:"draft ID"`
+	Revision   int    `help:"the draft revision you last saw"`
+	Capability string `help:"the catalog entry or capability the task needs"`
+	Reason     string `help:"why the task needs it"`
+}
+
+type draftDecideCmd struct {
+	Draft    string `arg:"" help:"draft ID"`
+	Revision int    `help:"the draft revision you last saw"`
+	Choose   string `help:"the candidate to install"`
+	Decline  bool   `help:"decline installing anything, so the task is planned without it"`
+}
+
+type draftRegisterCmd struct {
+	Draft    string `arg:"" help:"draft ID"`
+	Revision int    `help:"the draft revision you last saw"`
+}
+
+type draftTestCmd struct {
+	Draft       string `arg:"" help:"draft ID"`
+	Revision    int    `help:"the draft revision you last saw"`
+	AllowWrites bool   `name:"allow-writes" help:"allow real external writes for the reviewed --revision"`
+}
+
+type draftListCmd struct{}
+
+func runDraft(g globals, c *draftCmd, cmd string) error {
+	sub := strings.TrimPrefix(cmd, "draft ")
+	cl := client.New(g.socket())
+	needRevision := func(revision int) error {
+		if revision <= 0 {
 			return errors.New("--revision is required (from the last draft response)")
 		}
 		return nil
 	}
 	var d core.DraftView
 	var raw json.RawMessage
+	var err error
 	switch sub {
 	case "create":
-		req := *request
+		req := c.Create.Request
 		if req == "" {
-			req = strings.Join(pos, " ")
+			req = strings.Join(c.Create.Words, " ")
 		}
-		if !g.json && *plannerMode == "service" {
+		if !g.json && c.Create.Planner == "service" {
 			fmt.Fprintln(os.Stderr, "Planning... (this calls the planner model)")
 		}
-		raw, err = c.Do("POST", "/v1/drafts", nil, service.DraftRequest{Request: req, Task: *task, Planner: *plannerMode}, &d)
+		raw, err = cl.Do("POST", "/v1/drafts", nil, service.DraftRequest{Request: req, Task: c.Create.Task, Planner: c.Create.Planner}, &d)
 	case "brief":
-		id, e := one()
-		if e != nil {
-			return e
-		}
+		id := url.PathEscape(c.Brief.Draft)
 		var b core.AgentBrief
-		raw, err = c.Do("GET", "/v1/drafts/"+id+"/brief", nil, nil, &b)
+		raw, err = cl.Do("GET", "/v1/drafts/"+id+"/brief", nil, nil, &b)
 		if err != nil {
 			return err
 		}
@@ -88,21 +132,18 @@ func draftCmd(g globals, args []string) error {
 			fmt.Fprintf(w, "%s\n## Input\n\n%s\n\n## Submit\n\n%s\n", b.Guide, in, b.Submit)
 		})
 	case "submit":
-		id, e := one()
-		if e != nil {
+		id := url.PathEscape(c.Submit.Draft)
+		if e := needRevision(c.Submit.Revision); e != nil {
 			return e
 		}
-		if e := needRevision(); e != nil {
-			return e
-		}
-		if *file == "" {
+		if c.Submit.File == "" {
 			return errors.New("-f <workflow.json> is required")
 		}
 		var data []byte
-		if *file == "-" {
+		if c.Submit.File == "-" {
 			data, err = io.ReadAll(os.Stdin)
 		} else {
-			data, err = os.ReadFile(*file)
+			data, err = os.ReadFile(c.Submit.File)
 		}
 		if err != nil {
 			return err
@@ -111,79 +152,61 @@ func draftCmd(g globals, args []string) error {
 		dec := json.NewDecoder(bytes.NewReader(data))
 		dec.DisallowUnknownFields()
 		if err := dec.Decode(&def); err != nil {
-			return fmt.Errorf("%s is not a valid workflow document: %v", *file, err)
+			return fmt.Errorf("%s is not a valid workflow document: %v", c.Submit.File, err)
 		}
 		var proposed []tools.Def
-		for _, f := range toolFiles {
+		for _, f := range c.Submit.Tool {
 			td, terr := readTool(f)
 			if terr != nil {
 				return terr
 			}
 			proposed = append(proposed, td)
 		}
-		raw, err = c.Do("POST", "/v1/drafts/"+id+"/submit", nil, service.DraftSubmit{Revision: *revision, Summary: *summary, Workflow: def, Tools: proposed}, &d)
+		raw, err = cl.Do("POST", "/v1/drafts/"+id+"/submit", nil, service.DraftSubmit{Revision: c.Submit.Revision, Summary: c.Submit.Summary, Workflow: def, Tools: proposed}, &d)
 	case "show":
-		id, e := one()
-		if e != nil {
-			return e
-		}
-		raw, err = c.Do("GET", "/v1/drafts/"+id, nil, nil, &d)
+		id := url.PathEscape(c.Show.Draft)
+		raw, err = cl.Do("GET", "/v1/drafts/"+id, nil, nil, &d)
 	case "answer":
-		id, e := one()
-		if e != nil {
+		id := url.PathEscape(c.Answer.Draft)
+		if e := needRevision(c.Answer.Revision); e != nil {
 			return e
 		}
-		if e := needRevision(); e != nil {
-			return e
-		}
-		raw, err = c.Do("POST", "/v1/drafts/"+id+"/answer", nil, service.DraftAnswer{Revision: *revision, Text: *text}, &d)
+		raw, err = cl.Do("POST", "/v1/drafts/"+id+"/answer", nil, service.DraftAnswer{Revision: c.Answer.Revision, Text: c.Answer.Text}, &d)
 	case "recheck":
-		id, e := one()
-		if e != nil {
-			return e
-		}
-		if e := needRevision(); e != nil {
+		id := url.PathEscape(c.Recheck.Draft)
+		if e := needRevision(c.Recheck.Revision); e != nil {
 			return e
 		}
 		// For an install action, look the program up on the caller's PATH,
 		// which the service (often started by launchd) does not share.
 		var program string
 		var cur core.DraftView
-		if _, e := c.Do("GET", "/v1/drafts/"+id, nil, nil, &cur); e == nil && cur.NextAction.Install != nil && cur.NextAction.Install.Bin != "" {
+		if _, e := cl.Do("GET", "/v1/drafts/"+id, nil, nil, &cur); e == nil && cur.NextAction.Install != nil && cur.NextAction.Install.Bin != "" {
 			if p, e := exec.LookPath(cur.NextAction.Install.Bin); e == nil {
 				program, _ = filepath.Abs(p)
 			}
 		}
-		raw, err = c.Do("POST", "/v1/drafts/"+id+"/recheck", nil, service.DraftAnswer{Revision: *revision, Program: program}, &d)
+		raw, err = cl.Do("POST", "/v1/drafts/"+id+"/recheck", nil, service.DraftAnswer{Revision: c.Recheck.Revision, Program: program}, &d)
 	case "require":
-		id, e := one()
-		if e != nil {
+		id := url.PathEscape(c.Require.Draft)
+		if e := needRevision(c.Require.Revision); e != nil {
 			return e
 		}
-		if e := needRevision(); e != nil {
-			return e
-		}
-		raw, err = c.Do("POST", "/v1/drafts/"+id+"/require", nil, service.DraftRequire{Revision: *revision, Capability: *capability, Reason: *reason}, &d)
+		raw, err = cl.Do("POST", "/v1/drafts/"+id+"/require", nil, service.DraftRequire{Revision: c.Require.Revision, Capability: c.Require.Capability, Reason: c.Require.Reason}, &d)
 	case "decide":
-		id, e := one()
-		if e != nil {
+		id := url.PathEscape(c.Decide.Draft)
+		if e := needRevision(c.Decide.Revision); e != nil {
 			return e
 		}
-		if e := needRevision(); e != nil {
-			return e
-		}
-		raw, err = c.Do("POST", "/v1/drafts/"+id+"/decide", nil, service.DraftDecide{Revision: *revision, Choose: *choose, Decline: *decline}, &d)
+		raw, err = cl.Do("POST", "/v1/drafts/"+id+"/decide", nil, service.DraftDecide{Revision: c.Decide.Revision, Choose: c.Decide.Choose, Decline: c.Decide.Decline}, &d)
 	case "register":
-		id, e := one()
-		if e != nil {
+		id := url.PathEscape(c.Register.Draft)
+		if e := needRevision(c.Register.Revision); e != nil {
 			return e
 		}
-		if e := needRevision(); e != nil {
-			return e
-		}
-		prepareDraftModels(g, c, id, *revision)
+		prepareDraftModels(g, cl, id, c.Register.Revision)
 		var res service.RegisterResponse
-		raw, err = c.Do("POST", "/v1/drafts/"+id+"/register", nil, service.DraftAnswer{Revision: *revision}, &res)
+		raw, err = cl.Do("POST", "/v1/drafts/"+id+"/register", nil, service.DraftAnswer{Revision: c.Register.Revision}, &res)
 		var ce *core.Error
 		if errors.As(err, &ce) && ce.Code == core.CodeSignIn && ce.Current != nil && !g.json {
 			// A connection stopped working after review: show the sign-in
@@ -205,18 +228,15 @@ func draftCmd(g globals, args []string) error {
 			fmt.Fprintf(w, "Next scheduled time: %s\n", fmtNext(r.Task.Task))
 		})
 	case "test":
-		id, e := one()
-		if e != nil {
-			return e
-		}
-		if *allowWrites {
-			if e := needRevision(); e != nil {
+		id := url.PathEscape(c.Test.Draft)
+		if c.Test.AllowWrites {
+			if e := needRevision(c.Test.Revision); e != nil {
 				return e
 			}
 		}
-		prepareDraftModels(g, c, id, *revision)
+		prepareDraftModels(g, cl, id, c.Test.Revision)
 		var res runner.Result
-		raw, err = c.Do("POST", "/v1/drafts/"+id+"/test-run", nil, core.DraftTestOptions{Revision: *revision, AllowWrites: *allowWrites}, &res)
+		raw, err = cl.Do("POST", "/v1/drafts/"+id+"/test-run", nil, core.DraftTestOptions{Revision: c.Test.Revision, AllowWrites: c.Test.AllowWrites}, &res)
 		if err != nil {
 			var ce *core.Error
 			if errors.As(err, &ce) && ce.Code == "internal" && ce.Message == "service returned 404 Not Found" {
@@ -227,7 +247,7 @@ func draftCmd(g globals, args []string) error {
 		return emitRaw(g, raw, func(w io.Writer) { printTestResult(w, res) })
 	case "list":
 		var ds []core.DraftView
-		raw, err = c.Do("GET", "/v1/drafts", nil, nil, &ds)
+		raw, err = cl.Do("GET", "/v1/drafts", nil, nil, &ds)
 		if err != nil {
 			return err
 		}
@@ -378,57 +398,68 @@ func printTestResult(w io.Writer, r runner.Result) {
 	}
 }
 
-func providerCmd(g globals, args []string) error {
-	if len(args) == 0 {
-		return errors.New("usage: sagitta provider add|set|list|remove|discover|inventory|routes|init|check|use-codex")
-	}
-	switch args[0] {
+type providerCmd struct {
+	Add       providerAddCmd       `cmd:"" help:"add a provider"`
+	Set       providerSetCmd       `cmd:"" help:"change a provider"`
+	List      providerListCmd      `cmd:"" help:"list providers"`
+	Remove    providerRemoveCmd    `cmd:"" help:"remove a provider"`
+	Discover  providerDiscoverCmd  `cmd:"" help:"check local agent sign-in from the service"`
+	Inventory providerInventoryCmd `cmd:"" help:"query available models for each account"`
+	Routes    providerRoutesCmd    `cmd:"" help:"inspect or set planner and runtime model order"`
+	Init      providerInitCmd      `cmd:"" help:"discover models and propose or save both routes"`
+	Check     providerCheckCmd     `cmd:"" help:"check runtime provider setup and see any available offer"`
+	UseCodex  providerUseCodexCmd  `cmd:"" name:"use-codex" help:"use a signed-in Codex CLI as the runtime provider"`
+}
+
+type providerSetCmd struct {
+	Name    string `arg:"" help:"provider name"`
+	Type    string `default:"anthropic" help:"provider type: anthropic, deepseek, or codex"`
+	Model   string `help:"model ID (defaults depend on the provider)"`
+	Effort  string `help:"anthropic: low, medium, high, xhigh or max (default: the model's); deepseek: none, low, high or max (default none)"`
+	KeyRef  string `name:"key-ref" help:"where the API key lives: env:NAME or keychain:SERVICE (default: the SDK's own lookup for anthropic, env:DEEPSEEK_API_KEY for deepseek)"`
+	Key     string `help:"inline API token; stored outside the provider list"`
+	BaseURL string `name:"base-url" help:"API endpoint override"`
+	CLIPath string `name:"cli-path" help:"absolute path to the Codex CLI, if the service cannot find it"`
+	Planner bool   `help:"use this provider to plan tasks in the service (otherwise your agent session plans)"`
+	Runtime bool   `help:"use this provider for model steps by default"`
+}
+
+type providerListCmd struct{}
+
+type providerRemoveCmd struct {
+	Name string `arg:"" help:"provider name"`
+}
+
+func runProvider(g globals, c *providerCmd, cmd string) error {
+	sub := strings.TrimPrefix(cmd, "provider ")
+	switch sub {
 	case "add":
-		return providerAddCmd(g, args[1:])
+		return runProviderAdd(g, &c.Add)
 	case "discover":
-		return providerDiscoverCmd(g, args[1:])
+		return runProviderDiscover(g, &c.Discover)
 	case "inventory":
-		return providerInventoryCmd(g, args[1:])
+		return runProviderInventory(g, &c.Inventory)
 	case "routes":
-		return providerRoutesCmd(g, args[1:])
+		return runProviderRoutes(g, &c.Routes)
 	case "init":
-		return providerInitCmd(g, args[1:])
+		return runProviderInit(g, &c.Init)
 	case "check":
-		return providerCheckCmd(g, args[1:])
+		return runProviderCheck(g, &c.Check)
 	case "use-codex":
-		return providerUseCodexCmd(g, args[1:])
+		return runProviderUseCodex(g, &c.UseCodex)
 	}
-	c := client.New(g.socket())
-	sub := args[0]
-	fs := flag.NewFlagSet("provider "+sub, flag.ContinueOnError)
-	ptype := fs.String("type", "anthropic", "provider type: anthropic, deepseek, or codex")
-	modelName := fs.String("model", "", "model ID (defaults depend on the provider)")
-	effort := fs.String("effort", "", "anthropic: low, medium, high, xhigh or max (default: the model's); deepseek: none, low, high or max (default none)")
-	keyRef := fs.String("key-ref", "", "where the API key lives: env:NAME or keychain:SERVICE (default: the SDK's own lookup for anthropic, env:DEEPSEEK_API_KEY for deepseek)")
-	key := fs.String("key", "", "inline API token; stored outside the provider list")
-	baseURL := fs.String("base-url", "", "API endpoint override")
-	cliPath := fs.String("cli-path", "", "absolute path to the Codex CLI, if the service cannot find it")
-	asPlanner := fs.Bool("planner", false, "use this provider to plan tasks in the service (otherwise your agent session plans)")
-	asRuntime := fs.Bool("runtime", false, "use this provider for model steps by default")
-	pos, err := parseFlags(fs, args[1:])
-	if err != nil {
-		return err
-	}
+	cl := client.New(g.socket())
 	var ps core.ProviderSettings
 	var raw json.RawMessage
+	var err error
 	switch sub {
 	case "list":
-		raw, err = c.Do("GET", "/v1/providers", nil, nil, &ps)
-	case "set", "remove":
-		if len(pos) != 1 {
-			return fmt.Errorf("usage: sagitta provider %s <name>", sub)
-		}
-		if sub == "set" {
-			req := service.ProviderRequest{ProviderConfig: core.ProviderConfig{Type: *ptype, Model: *modelName, Effort: *effort, APIKeyRef: *keyRef, BaseURL: *baseURL, CLIPath: *cliPath}, Token: *key, Planner: *asPlanner, Runtime: *asRuntime}
-			raw, err = c.Do("PUT", "/v1/providers/"+url.PathEscape(pos[0]), nil, req, &ps)
-		} else {
-			raw, err = c.Do("DELETE", "/v1/providers/"+url.PathEscape(pos[0]), nil, nil, &ps)
-		}
+		raw, err = cl.Do("GET", "/v1/providers", nil, nil, &ps)
+	case "set":
+		req := service.ProviderRequest{ProviderConfig: core.ProviderConfig{Type: c.Set.Type, Model: c.Set.Model, Effort: c.Set.Effort, APIKeyRef: c.Set.KeyRef, BaseURL: c.Set.BaseURL, CLIPath: c.Set.CLIPath}, Token: c.Set.Key, Planner: c.Set.Planner, Runtime: c.Set.Runtime}
+		raw, err = cl.Do("PUT", "/v1/providers/"+url.PathEscape(c.Set.Name), nil, req, &ps)
+	case "remove":
+		raw, err = cl.Do("DELETE", "/v1/providers/"+url.PathEscape(c.Remove.Name), nil, nil, &ps)
 	default:
 		return fmt.Errorf("unknown provider command %q", sub)
 	}
@@ -439,45 +470,49 @@ func providerCmd(g globals, args []string) error {
 		return err
 	}
 	if sub == "remove" {
-		return confirmProviderRoles(g, c, newCLIPrompter())
+		return confirmProviderRoles(g, cl, newCLIPrompter())
 	}
 	return nil
 }
 
-func sourceCmd(g globals, args []string) error {
-	if len(args) == 0 {
-		return errors.New("usage: sagitta source add|list|remove")
-	}
-	c := client.New(g.socket())
-	sub := args[0]
-	fs := flag.NewFlagSet("source "+sub, flag.ContinueOnError)
-	fixture := fs.String("fixture", "", "path of a JSON fixture file (read-only)")
-	desc := fs.String("description", "", "what the source holds, for the planner")
-	pos, err := parseFlags(fs, args[1:])
-	if err != nil {
-		return err
-	}
+type sourceCmd struct {
+	Add    sourceAddCmd    `cmd:"" help:"register a fixture source"`
+	List   sourceListCmd   `cmd:"" help:"list sources"`
+	Remove sourceRemoveCmd `cmd:"" help:"remove a source"`
+}
+
+type sourceAddCmd struct {
+	Name        string `arg:"" help:"source name"`
+	Fixture     string `help:"path of a JSON fixture file (read-only)"`
+	Description string `help:"what the source holds, for the planner"`
+}
+
+type sourceListCmd struct{}
+
+type sourceRemoveCmd struct {
+	Name string `arg:"" help:"source name"`
+}
+
+func runSource(g globals, c *sourceCmd, cmd string) error {
+	sub := strings.TrimPrefix(cmd, "source ")
+	cl := client.New(g.socket())
 	var ss []planner.Source
 	var raw json.RawMessage
+	var err error
 	switch sub {
 	case "list":
-		raw, err = c.Do("GET", "/v1/sources", nil, nil, &ss)
-	case "add", "remove":
-		if len(pos) != 1 {
-			return fmt.Errorf("usage: sagitta source %s <name>", sub)
+		raw, err = cl.Do("GET", "/v1/sources", nil, nil, &ss)
+	case "add":
+		if c.Add.Fixture == "" {
+			return errors.New("--fixture is required")
 		}
-		if sub == "add" {
-			if *fixture == "" {
-				return errors.New("--fixture is required")
-			}
-			abs, aerr := filepath.Abs(*fixture)
-			if aerr != nil {
-				return aerr
-			}
-			raw, err = c.Do("PUT", "/v1/sources/"+url.PathEscape(pos[0]), nil, planner.Source{Type: "fixture", Path: abs, Description: *desc}, &ss)
-		} else {
-			raw, err = c.Do("DELETE", "/v1/sources/"+url.PathEscape(pos[0]), nil, nil, &ss)
+		abs, aerr := filepath.Abs(c.Add.Fixture)
+		if aerr != nil {
+			return aerr
 		}
+		raw, err = cl.Do("PUT", "/v1/sources/"+url.PathEscape(c.Add.Name), nil, planner.Source{Type: "fixture", Path: abs, Description: c.Add.Description}, &ss)
+	case "remove":
+		raw, err = cl.Do("DELETE", "/v1/sources/"+url.PathEscape(c.Remove.Name), nil, nil, &ss)
 	default:
 		return fmt.Errorf("unknown source command %q", sub)
 	}
@@ -511,22 +546,35 @@ func localZone() string {
 	return "UTC"
 }
 
-func connectionCmd(g globals, args []string) error {
-	if len(args) == 0 {
-		return errors.New("usage: sagitta connection list|set|check|remove")
-	}
-	c := client.New(g.socket())
-	sub := args[0]
-	fs := flag.NewFlagSet("connection "+sub, flag.ContinueOnError)
-	keyRef := fs.String("key-ref", "", "where the credential lives: env:NAME or keychain:SERVICE")
-	host := fs.String("host", "", "the integration's API host, if not the default (for example a GitHub Enterprise server)")
-	pos, err := parseFlags(fs, args[1:])
-	if err != nil {
-		return err
-	}
+type connectionCmd struct {
+	List   connectionListCmd   `cmd:"" help:"list integrations"`
+	Set    connectionSetCmd    `cmd:"" help:"sign in to an integration by credential reference"`
+	Check  connectionCheckCmd  `cmd:"" help:"check an integration's sign-in"`
+	Remove connectionRemoveCmd `cmd:"" help:"sign out of an integration"`
+}
+
+type connectionListCmd struct{}
+
+type connectionSetCmd struct {
+	Name   string `arg:"" help:"integration name"`
+	KeyRef string `name:"key-ref" help:"where the credential lives: env:NAME or keychain:SERVICE"`
+	Host   string `help:"the integration's API host, if not the default (for example a GitHub Enterprise server)"`
+}
+
+type connectionCheckCmd struct {
+	Name string `arg:"" help:"integration name"`
+}
+
+type connectionRemoveCmd struct {
+	Name string `arg:"" help:"integration name"`
+}
+
+func runConnection(g globals, c *connectionCmd, cmd string) error {
+	sub := strings.TrimPrefix(cmd, "connection ")
+	cl := client.New(g.socket())
 	if sub == "list" {
 		var cs []core.ConnectionView
-		raw, err := c.Do("GET", "/v1/connections", nil, nil, &cs)
+		raw, err := cl.Do("GET", "/v1/connections", nil, nil, &cs)
 		if err != nil {
 			return err
 		}
@@ -543,27 +591,33 @@ func connectionCmd(g globals, args []string) error {
 			tw.Flush()
 		})
 	}
-	if len(pos) != 1 {
-		return fmt.Errorf("usage: sagitta connection %s <name>", sub)
-	}
-	name := url.PathEscape(pos[0])
-	var v core.ConnectionView
-	var raw json.RawMessage
+	var name, display string
 	switch sub {
 	case "set":
-		if *keyRef == "" {
+		name, display = url.PathEscape(c.Set.Name), c.Set.Name
+	case "check":
+		name, display = url.PathEscape(c.Check.Name), c.Check.Name
+	case "remove":
+		name, display = url.PathEscape(c.Remove.Name), c.Remove.Name
+	}
+	var v core.ConnectionView
+	var raw json.RawMessage
+	var err error
+	switch sub {
+	case "set":
+		if c.Set.KeyRef == "" {
 			return errors.New("--key-ref is required: env:NAME or keychain:SERVICE (store the credential with `security add-generic-password -s SERVICE -a sagitta -w`)")
 		}
-		raw, err = c.Do("PUT", "/v1/connections/"+name, nil, core.ConnectionConfig{KeyRef: *keyRef, Host: *host}, &v)
+		raw, err = cl.Do("PUT", "/v1/connections/"+name, nil, core.ConnectionConfig{KeyRef: c.Set.KeyRef, Host: c.Set.Host}, &v)
 	case "check":
-		raw, err = c.Do("POST", "/v1/connections/"+name+"/check", nil, nil, &v)
+		raw, err = cl.Do("POST", "/v1/connections/"+name+"/check", nil, nil, &v)
 	case "remove":
-		raw, err = c.Do("DELETE", "/v1/connections/"+name, nil, nil, nil)
+		raw, err = cl.Do("DELETE", "/v1/connections/"+name, nil, nil, nil)
 		if err != nil {
 			return err
 		}
 		return emitRaw(g, raw, func(w io.Writer) {
-			fmt.Fprintf(w, "Signed out of %s. Tasks that use it fail before their code runs until you set it up again.\n", pos[0])
+			fmt.Fprintf(w, "Signed out of %s. Tasks that use it fail before their code runs until you set it up again.\n", display)
 		})
 	default:
 		return fmt.Errorf("unknown connection command %q", sub)
