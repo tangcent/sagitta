@@ -318,7 +318,8 @@ type ProviderRequest struct {
 }
 
 func (h *handler) discoverProviderClients(w http.ResponseWriter, r *http.Request) {
-	write(w, h.c.DiscoverProviderClients(r.Context()), nil)
+	clients, err := h.c.DiscoverProviderClients(r.Context())
+	write(w, clients, err)
 }
 
 func (h *handler) listProviders(w http.ResponseWriter, r *http.Request) {

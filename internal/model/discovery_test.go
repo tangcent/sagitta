@@ -37,16 +37,14 @@ exit ` + exit + "\n"
 	}
 	claude := makeClient("claude", "auth status", "1")
 	codex := makeClient("codex", "login status", "0")
-	got := DiscoverLocalClients(t.Context(), []string{dir})
+	got := DiscoverLocalClients(t.Context(), []string{dir}, "")
 	if len(got) != 2 ||
 		got[0].Name != "claude" || got[0].Path != claude || got[0].Status != "sign_in_unconfirmed" ||
 		got[1].Name != "codex" || got[1].Path != codex || got[1].Status != "signed_in" {
 		t.Fatalf("discovered clients: %+v", got)
 	}
-	for _, status := range got {
-		if status.UnattendedRuntime != "not_integrated" {
-			t.Fatalf("CLI sign-in implied runtime support: %+v", status)
-		}
+	if got[0].UnattendedRuntime != "not_integrated" || got[1].UnattendedRuntime != "supported" {
+		t.Fatalf("unexpected runtime support: %+v", got)
 	}
 	data, err := json.Marshal(got)
 	if err != nil {
@@ -57,12 +55,12 @@ exit ` + exit + "\n"
 	}
 
 	makeClient("codex", "login status", "7")
-	if got := DiscoverLocalClients(t.Context(), []string{dir}); got[1].Status != "check_failed" {
+	if got := DiscoverLocalClients(t.Context(), []string{dir}, ""); got[1].Status != "check_failed" {
 		t.Fatalf("failing executable status: %+v", got[1])
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	for _, status := range DiscoverLocalClients(ctx, []string{dir}) {
+	for _, status := range DiscoverLocalClients(ctx, []string{dir}, "") {
 		if status.Status != "check_failed" {
 			t.Fatalf("canceled status check: %+v", status)
 		}

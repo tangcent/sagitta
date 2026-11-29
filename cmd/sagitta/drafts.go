@@ -377,11 +377,12 @@ func providerCmd(g globals, args []string) error {
 	c := client.New(g.socket())
 	sub := args[0]
 	fs := flag.NewFlagSet("provider "+sub, flag.ContinueOnError)
-	ptype := fs.String("type", "anthropic", "provider type: anthropic or deepseek")
-	modelName := fs.String("model", "", "model ID (default claude-opus-5-5 for anthropic, deepseek-flash for deepseek)")
+	ptype := fs.String("type", "anthropic", "provider type: anthropic, deepseek, or codex")
+	modelName := fs.String("model", "", "model ID (defaults depend on the provider)")
 	effort := fs.String("effort", "", "anthropic: low, medium, high, xhigh or max (default: the model's); deepseek: none, low, high or max (default none)")
 	keyRef := fs.String("key-ref", "", "where the API key lives: env:NAME or keychain:SERVICE (default: the SDK's own lookup for anthropic, env:DEEPSEEK_API_KEY for deepseek)")
 	baseURL := fs.String("base-url", "", "API endpoint override")
+	cliPath := fs.String("cli-path", "", "absolute path to the Codex CLI, if the service cannot find it")
 	asPlanner := fs.Bool("planner", false, "use this provider to plan tasks in the service (otherwise your agent session plans)")
 	asRuntime := fs.Bool("runtime", false, "use this provider for model steps by default")
 	pos, err := parseFlags(fs, args[1:])
@@ -398,7 +399,7 @@ func providerCmd(g globals, args []string) error {
 			return fmt.Errorf("usage: sagitta provider %s <name>", sub)
 		}
 		if sub == "set" {
-			req := service.ProviderRequest{ProviderConfig: core.ProviderConfig{Type: *ptype, Model: *modelName, Effort: *effort, APIKeyRef: *keyRef, BaseURL: *baseURL}, Planner: *asPlanner, Runtime: *asRuntime}
+			req := service.ProviderRequest{ProviderConfig: core.ProviderConfig{Type: *ptype, Model: *modelName, Effort: *effort, APIKeyRef: *keyRef, BaseURL: *baseURL, CLIPath: *cliPath}, Planner: *asPlanner, Runtime: *asRuntime}
 			raw, err = c.Do("PUT", "/v1/providers/"+url.PathEscape(pos[0]), nil, req, &ps)
 		} else {
 			raw, err = c.Do("DELETE", "/v1/providers/"+url.PathEscape(pos[0]), nil, nil, &ps)
@@ -428,11 +429,18 @@ func providerCmd(g globals, args []string) error {
 			if ref == "" {
 				ref = "(SDK default)"
 			}
+			modelName := p.Model
+			if p.Type == "codex" {
+				ref = "(Codex CLI sign-in)"
+				if modelName == "" {
+					modelName = "(CLI default)"
+				}
+			}
 			eff := p.Effort
 			if eff == "" {
 				eff = "(model default)"
 			}
-			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", p.Name, p.Type, p.Model, eff, ref, strings.Join(roles, ", "))
+			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", p.Name, p.Type, modelName, eff, ref, strings.Join(roles, ", "))
 		}
 		tw.Flush()
 	})

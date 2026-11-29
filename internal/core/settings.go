@@ -21,11 +21,12 @@ const (
 // the credential, never the credential itself.
 type ProviderConfig struct {
 	Name      string `json:"name"`
-	Type      string `json:"type"` // "anthropic" or "deepseek"
+	Type      string `json:"type"` // "anthropic", "deepseek", or "codex"
 	Model     string `json:"model,omitempty"`
 	Effort    string `json:"effort,omitempty"`
 	APIKeyRef string `json:"api_key_ref,omitempty"`
 	BaseURL   string `json:"base_url,omitempty"`
+	CLIPath   string `json:"cli_path,omitempty"`
 }
 
 // ProviderSettings lists providers and says which one plans tasks and which
@@ -41,8 +42,21 @@ var namePattern = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,31}$`)
 var efforts = map[string]bool{"": true, "low": true, "medium": true, "high": true, "xhigh": true, "max": true}
 
 // DiscoverProviderClients reports local agent CLI sign-ins from the service.
-func (c *Core) DiscoverProviderClients(ctx context.Context) []model.LocalClientStatus {
-	return model.DiscoverLocalClients(ctx, c.cfg.CLIDirs)
+func (c *Core) DiscoverProviderClients(ctx context.Context) ([]model.LocalClientStatus, error) {
+	ps, err := c.Providers()
+	if err != nil {
+		return nil, err
+	}
+	var codexPath string
+	for _, p := range ps.Providers {
+		if p.Type == "codex" && (codexPath == "" || p.Name == ps.Runtime) {
+			codexPath = p.CLIPath
+			if p.Name == ps.Runtime {
+				break
+			}
+		}
+	}
+	return model.DiscoverLocalClients(ctx, c.cfg.CLIDirs, codexPath), nil
 }
 
 // Providers returns the provider settings.
@@ -68,6 +82,9 @@ func (c *Core) SetProvider(p ProviderConfig, asPlanner, asRuntime bool) (Provide
 	if p.Type == "" {
 		p.Type = "anthropic"
 	}
+	if p.CLIPath != "" && p.Type != "codex" {
+		return ProviderSettings{}, errf(CodeInvalid, "cli_path is only supported by codex")
+	}
 	switch p.Type {
 	case "anthropic":
 		if !efforts[p.Effort] {
@@ -86,8 +103,15 @@ func (c *Core) SetProvider(p ProviderConfig, asPlanner, asRuntime bool) (Provide
 		if p.APIKeyRef == "" {
 			p.APIKeyRef = model.DefaultDeepSeekKeyRef
 		}
+	case "codex":
+		if p.APIKeyRef != "" || p.BaseURL != "" || p.Effort != "" {
+			return ProviderSettings{}, errf(CodeInvalid, "codex uses the CLI sign-in and does not accept key-ref, base-url, or effort")
+		}
+		if p.CLIPath != "" && !filepath.IsAbs(p.CLIPath) {
+			return ProviderSettings{}, errf(CodeInvalid, "codex cli_path must be absolute")
+		}
 	default:
-		return ProviderSettings{}, errf(CodeInvalid, "unsupported provider type %q (supported: anthropic, deepseek)", p.Type)
+		return ProviderSettings{}, errf(CodeInvalid, "unsupported provider type %q (supported: anthropic, deepseek, codex)", p.Type)
 	}
 	if p.APIKeyRef != "" {
 		if _, _, err := splitRef(p.APIKeyRef); err != nil {
@@ -97,6 +121,9 @@ func (c *Core) SetProvider(p ProviderConfig, asPlanner, asRuntime bool) (Provide
 	ps, err := c.Providers()
 	if err != nil {
 		return ps, err
+	}
+	if p.Type == "codex" && (asPlanner || ps.Planner == p.Name) {
+		return ProviderSettings{}, errf(CodeInvalid, "codex supports scheduled model steps only; use a different provider for service planning")
 	}
 	replaced := false
 	for i := range ps.Providers {
@@ -184,9 +211,12 @@ func (c *Core) provider(name string) (model.Provider, error) {
 		}
 		var p model.Provider
 		var err error
-		if pc.Type == "deepseek" {
+		switch pc.Type {
+		case "codex":
+			p = model.NewCodex(pc.Name, pc.CLIPath, pc.Model, c.cfg.CLIDirs)
+		case "deepseek":
 			p, err = model.NewDeepSeek(pc.Name, model.DeepSeekConfig{Model: pc.Model, Effort: pc.Effort, APIKeyRef: pc.APIKeyRef, BaseURL: pc.BaseURL})
-		} else {
+		default:
 			p, err = model.NewAnthropic(pc.Name, model.AnthropicConfig{Model: pc.Model, Effort: pc.Effort, APIKeyRef: pc.APIKeyRef, BaseURL: pc.BaseURL})
 		}
 		if err != nil {
