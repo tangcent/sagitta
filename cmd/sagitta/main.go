@@ -59,6 +59,7 @@ Usage:
   sagitta provider set <name> [--type anthropic|deepseek] [--model M] [--effort E]
                        [--key-ref env:NAME|keychain:SERVICE] [--base-url URL] [--planner] [--runtime]
   sagitta provider list|remove <name>
+  sagitta provider discover                       check local agent sign-in from the service
   sagitta source add <name> --fixture file.json [--description "..."]
   sagitta source list|remove <name>
   sagitta connection set <name> --key-ref env:NAME|keychain:SERVICE [--host H]

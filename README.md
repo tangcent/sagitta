@@ -121,6 +121,10 @@ security add-generic-password -s sagitta-deepseek -a sagitta -w   # prompts for 
 
 The default model is `deepseek-flash` with thinking off (`--effort none`); `--effort low|high|max` turns it on. A Claude provider (`--type anthropic`) also works for model steps. Adding `--planner` to a provider makes the service plan drafts itself with that provider instead of handing them to your agent session; `draft create --planner agent|service` chooses per draft.
 
+`sagitta provider discover` reports Claude Code and Codex sign-in status from the
+service. Scheduled model steps use an API provider configured with
+`sagitta provider set`.
+
 ### Hand-written workflows and a fake model
 
 `serve --model fake` replaces the configured provider for model steps with a deterministic stand-in, so workflows run without an API key. To register and run the first workflow by hand (its fixture path must be absolute):

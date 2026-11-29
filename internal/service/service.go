@@ -78,6 +78,7 @@ func Handler(c *core.Core) http.Handler {
 	mux.HandleFunc("GET /v1/runs/{id}", h.getRun)
 	mux.HandleFunc("POST /v1/runs/{id}/cancel", h.cancelRun)
 	mux.HandleFunc("GET /v1/providers", h.listProviders)
+	mux.HandleFunc("GET /v1/providers/discover", h.discoverProviderClients)
 	mux.HandleFunc("PUT /v1/providers/{name}", h.setProvider)
 	mux.HandleFunc("DELETE /v1/providers/{name}", h.removeProvider)
 	mux.HandleFunc("GET /v1/sources", h.listSources)
@@ -313,6 +314,10 @@ type ProviderRequest struct {
 	core.ProviderConfig
 	Planner bool `json:"planner,omitempty"`
 	Runtime bool `json:"runtime,omitempty"`
+}
+
+func (h *handler) discoverProviderClients(w http.ResponseWriter, r *http.Request) {
+	write(w, h.c.DiscoverProviderClients(r.Context()), nil)
 }
 
 func (h *handler) listProviders(w http.ResponseWriter, r *http.Request) {
