@@ -51,10 +51,16 @@ func (c *Core) registry() (*ops.Registry, error) {
 // planningOperations is the discovery view. Launch details belong in
 // human review, and revoked MCP capabilities stay visible only to the
 // registry so approved workflows can report why they can no longer run.
-func planningOperations(reg *ops.Registry) []workflow.OpSpec {
+// Operations the edited workflow already pins stay visible so an edit can
+// keep them unchanged.
+func planningOperations(reg *ops.Registry, pinned map[string]bool) []workflow.OpSpec {
 	specs := reg.List()
 	out := make([]workflow.OpSpec, 0, len(specs))
 	for _, spec := range specs {
+		// Keep legacy pins executable while new plans discover one argument-based adapter.
+		if spec.Ref() == "cli.gh.api_get@1" && !pinned[spec.Ref()] {
+			continue
+		}
 		if spec.MCP != nil {
 			if spec.MCP.Removed {
 				continue
@@ -239,4 +245,28 @@ func (c *Core) publish(p ToolProposal, approvedBy string) (ToolView, bool, error
 	}
 	t, err := c.GetTool(fmt.Sprintf("%s@%d", p.Def.Name, p.Version))
 	return t, !p.Existing, err
+}
+
+// pinnedOperations lists the operation references a workflow uses in its
+// steps, its poll check and its code steps' permissions.
+func pinnedOperations(def *workflow.Definition) map[string]bool {
+	out := map[string]bool{}
+	if def == nil {
+		return out
+	}
+	steps := def.Steps
+	if def.Trigger.Poll != nil {
+		steps = append([]workflow.Step{def.Trigger.Poll.Check}, steps...)
+	}
+	for _, s := range steps {
+		if s.Op != "" {
+			out[s.Op] = true
+		}
+		if s.Code != nil {
+			for _, op := range s.Code.Permissions.Ops {
+				out[op] = true
+			}
+		}
+	}
+	return out
 }

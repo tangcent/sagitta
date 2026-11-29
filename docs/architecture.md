@@ -78,8 +78,9 @@ flowchart TD
     Request["User request"] --> Planner
     Planner --> Draft["Validated draft workflow"]
     Draft --> Approval["Review, test, and approve"]
-    Approval --> Runner["Workflow runner"]
-    Trigger["Task trigger"] --> Runner
+    Approval --> Manager["Core task manager"]
+    Trigger["Task trigger"] --> Manager
+    Manager --> Runner["Workflow runner"]
     Runner -->|Fixed operation or code step| Program["Deterministic collection, filtering, or action"]
     Program -->|Step output| Runner
     Runner -->|Reached model step with resolved inputs| Runtime["Runtime agent"]
@@ -182,7 +183,7 @@ can execute.
 | Role | What the agent sees | What it can call or change |
 | --- | --- | --- |
 | Model routing planner agent | Candidate provider and model metadata, plus built-in guidance about each role's needs. | Today Core discovers the inventory and supplies it as input to a structured model call. A planned lookup can provide model profiles, fixture results, and official-source evidence keyed by public model ID. Core validates and saves the proposal. |
-| Workflow planner agent | Operation names and versions, schemas, effects, sources, relevant skill resources, and the current workflow on edits. Registered MCP operations appear as candidates. | The service-side planner returns a question or a workflow and optional reusable tool proposals. An external planning client can use Sagitta's CLI or MCP to read the brief, submit or validate a draft, and request a trial through Core. A draft can reference an operation or ask the user to set up a missing dependency. |
+| Workflow planner agent | Operation names and versions, schemas, effects, sources, relevant skill resources, and the current workflow on edits. Registered MCP operations appear as candidates. | The service-side planner can ask Core to probe a candidate, ask the user to resolve a dependency, or return a workflow and optional reusable tools. An external planning client can use Sagitta's CLI or MCP to read the brief, submit or validate a draft, and request a trial through Core. A draft can reference an operation or ask the user to set up a missing dependency. |
 | Runtime agent | The current model step's instructions, resolved inputs, and output schema. | The current model step returns a structured result. The runner invokes registered tools and MCP operations through workflow steps or declared code permissions. A planned runtime subagent can receive a small tool set and pinned skill resources specific to its approved child task. |
 
 ### Discover, propose, and execute
@@ -210,6 +211,18 @@ can execute.
    boundary from their child task declarations, with tool calls mediated by
    the runner.
 
+The Planner infers which capabilities a task needs and chooses probes from
+the catalog. Core can check a connection, verify a stored skill or a live
+MCP declaration, and run an authenticated read-only CLI sample. MCP calls
+that execute tool logic go through workflow review and trial. Probe
+results describe availability and sample response shape. They keep
+credentials and private records out of the planning context.
+
+A workflow can pass arguments chosen by the Planner directly to a read-only
+CLI adapter, including arguments computed by a fixed code step. Core
+validates the command family and arguments before starting the program.
+The approved workflow owns the selection and data flow on subsequent runs.
+
 For example, the Planner can discover a write-capable MCP operation and
 propose it in a draft. The review shows the write. After approval, the
 runner can invoke it in the step that declares it. A separate read-only
@@ -224,11 +237,74 @@ Generated code runs without anyone watching, so what it may do is fixed at revie
 - **Approval covers one version.** Registering a workflow shows the user its generated code, its permissions, and its write actions, such as sending a notification or merging a PR. The approval is recorded against that workflow version. A change to the code, permissions, or write actions creates a new version that needs approval before it runs. A change only to the schedule does not.
 - **Revocable grants.** Users can revoke a workflow's authorization or an integration's connection at any time. Later runs that need it fail with a clear reason instead of running partially.
 
+## Manage triggers and runs
+
+| Component | Responsibility |
+| --- | --- |
+| Task manager | Owns task and trigger configuration, approval, pause and resume, and run history. Receives trigger events, checks that the event still applies, and claims a run against the current approved workflow version. Applies missed and overlap policies. |
+| Trigger source | Detects an occurrence and reports it to the task manager. A source does not execute workflows or choose a workflow version. The background service owns source lifetimes independently of clients. |
+| Workflow runner | Executes the already claimed workflow version with its task state. Resolves inputs, evaluates step conditions, runs operations and code, and calls the runtime model only when a model step is reached. |
+
+A trigger event identifies the task, source type, and occurrence time. Poll
+and listener events also carry stable item IDs and optional structured
+payloads. For a timer, the task's persisted next fire time anchors the claim. A cron event
+also reports the latest due occurrence when several intervals were missed. The
+manager advances or clears the timer and creates the run or skipped record in
+one transaction. If another claim already advanced the timer, no second run is
+created. Manual requests are separate occurrences, even for scheduled tasks,
+and leave the timer untouched.
+
+| Type | Configuration and behavior |
+| --- | --- |
+| `manual` | Runs on demand. |
+| `cron` | Repeats on a five-field cron expression in an IANA time zone. |
+| `at` | Runs once at an explicit RFC 3339 date and time with an offset, such as `2026-12-01T17:00:00-05:00`. A new or rescheduled one-time trigger must be in the future. It has no next occurrence after the claim. |
+| `poll` | Checks a source at a fixed interval using a bounded read-only operation or code step. |
+| `listener` | Receives named events immediately from a local producer through the private service socket. |
+
+Cron, at, and poll use the same background scheduler. If a cron or
+at trigger is handled after its grace period, `catch_up_once` (the default) runs the latest
+due occurrence once and `skip` records it as skipped. If another run is
+active, the timer is consumed or advanced and the overlap is recorded as
+skipped. Time spent paused does not cause catch-up. After a restart, a claimed
+run that never finished is marked interrupted. It is not automatically replayed.
+
+Poll checks run independently from the workflow with no model provider and a
+fixed timeout. Core rejects writes, task-state mutations, and unsandboxed MCP
+operations inside a check. The first successful check establishes a baseline
+unless the workflow requests initial events. Each later check submits source
+item IDs and an optional cursor. Empty checks advance the schedule and cursor
+without starting a run. A failed check retries at the next interval with the
+previous cursor. New items found while an earlier run is active wait in a
+queue, and the cursor still advances. Polling a snapshot can only detect items that are returned by the
+source. Use a cursor or a large enough observation window when events may
+arrive while the service is offline.
+
+Listeners receive events from local producers using `sagitta event emit` or
+the same private Unix socket. The optional GitHub bridge verifies signed PR deliveries on a dedicated
+loopback endpoint and advertises its repository scope to Planner. A reverse
+proxy or tunnel provides the public HTTPS endpoint. A paused listener rejects events. An event that arrives
+during an active run is queued. Repeating an already received event ID is harmless,
+including after restart.
+
+Core persists cursors and received IDs per task and source. The same transaction
+records new items as queued and, when no run is active, claims a run for the
+queued items against the approved workflow version. The scheduler starts a run
+for queued items once the active run finishes. Items are handled when their run
+succeeds or is cancelled. If the run fails or is interrupted before any write
+step began, its items return to the queue, up to three attempts. After a write
+step began, they are not replayed, because the effect may already have occurred.
+Editing a trigger so it uses a different source, or deleting the task, removes
+the old source's cursor and IDs.
+Workflows access the accepted items through `trigger_event.items`. Listener
+and poll runs keep those items in local history. Use payloads with only the
+fields needed by the workflow.
+
 ## Run a task
 
-The runtime entry point is the **approved workflow**. A schedule or manual
-trigger starts the runner, which loads the approved version and executes its
-steps according to their conditions. Use fixed operations and code for work
+The runtime entry point is the **approved workflow**. The manager hands a
+claimed run to Core's execution path, which loads its pinned version and invokes
+the runner to execute each step according to its conditions. Use fixed operations and code for work
 that has a reliable rule, including data collection, normalization, filtering,
 deduplication, branching, and state updates. Reserve model steps for judgments
 the workflow cannot reliably express as rules. A run can make zero model calls. Runtime provider resolution happens only
@@ -251,8 +327,6 @@ step is skipped. Fixed steps record the results and update the handled set.
 - **Model steps.** The runner sends the defined input to the selected provider and checks the output against the step's schema. If the output does not match, the runner retries once with the validation error included. A second mismatch fails the run. Later steps never see output that did not pass the check.
 - **Task state.** A workflow can keep a small key-value state between runs, such as the IDs of reviews it has already seen. The runner saves state changes only when the run succeeds, so a failed run does not mark items as handled.
 - **Failures.** Each step has a timeout. Steps marked as safe to repeat are retried on transient errors such as network failures or rate limits. Other failures end the run.
-- **Missed triggers.** If the machine was asleep or the service stopped when a trigger was due, the service runs the task once on resume, however many times it was missed. A task can choose to skip missed triggers instead.
-- **Overlapping runs.** If a trigger fires while the task's previous run is still active, the new run is skipped and recorded as skipped.
 
 Each run records the workflow version it used, its outcome, the steps it reached, and the model steps that ran with their token usage and available provider and model information. Users can inspect the same run through any entry point.
 

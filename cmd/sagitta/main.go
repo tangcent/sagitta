@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -30,6 +31,7 @@ import (
 	"github.com/tangcent/sagitta/internal/ops"
 	"github.com/tangcent/sagitta/internal/service"
 	"github.com/tangcent/sagitta/internal/store"
+	"github.com/tangcent/sagitta/internal/webhook"
 	"github.com/tangcent/sagitta/internal/workflow"
 )
 
@@ -38,6 +40,8 @@ const usage = `Sagitta: local workflows that run on a schedule.
 Usage:
   sagitta serve [--tick 1s] [--model config|fake] [--extra-ca ca.pem]
                                                    run the service in the foreground
+  sagitta serve --github-webhook-repo owner/name --github-webhook-listen 127.0.0.1:47660
+                                                   enable the GitHub PR webhook bridge
   sagitta service install|uninstall|status|plist [--label L]
                                                    manage the per-user launch agent (macOS)
 
@@ -110,6 +114,8 @@ Usage:
   sagitta run list [--task <task>] [--limit N]    execution history
   sagitta run show <run>
   sagitta run cancel <run>
+  sagitta event emit <task> --source NAME --id ID [-f payload.json]
+                                                   deliver a local listener event
 
   sagitta ops list                                registered operations
 
@@ -209,6 +215,8 @@ func main() {
 		err = taskCmd(g, rest)
 	case "run", "runs":
 		err = runCmd(g, rest)
+	case "event":
+		err = eventCmd(g, rest)
 	case "ops":
 		err = opsCmd(g, rest)
 	case "tool", "tools":
@@ -266,6 +274,8 @@ func serve(g globals, args []string) error {
 	modelName := fs.String("model", "config", "default runtime model provider: config (from `sagitta provider`) or fake")
 	grace := fs.Duration("grace", time.Minute, "how late a trigger can be handled and still count as on time")
 	extraCA := fs.String("extra-ca", "", "PEM file of extra certificate authorities to trust for integrations, such as a GitHub Enterprise server's private CA")
+	githubRepository := fs.String("github-webhook-repo", "", "repository whose new PRs the webhook bridge accepts")
+	githubListen := fs.String("github-webhook-listen", "127.0.0.1:47660", "loopback address for the GitHub webhook bridge")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -297,8 +307,33 @@ func serve(g globals, args []string) error {
 			return err
 		}
 	}
-	c := core.New(core.Config{Store: st, Ops: ops.Builtin(), Provider: provider, Grace: *grace, Logf: logger.Printf, TimeZone: localZone(), Code: code,
-		Catalog: catalog.Curated(filepath.Join(g.home, "tools"))})
+	cfg := core.Config{Store: st, Ops: ops.Builtin(), Provider: provider, Grace: *grace, Logf: logger.Printf, TimeZone: localZone(), Code: code,
+		Catalog: catalog.Curated(filepath.Join(g.home, "tools"))}
+	var bridge *webhook.GitHub
+	var bridgeListener net.Listener
+	if *githubRepository != "" {
+		host, _, err := net.SplitHostPort(*githubListen)
+		if err != nil || !net.ParseIP(host).IsLoopback() {
+			return fmt.Errorf("GitHub webhook listener must use a loopback IP address and port")
+		}
+		const secretEnv = "SAGITTA_GITHUB_WEBHOOK_SECRET"
+		secret := os.Getenv(secretEnv)
+		// Keep the webhook credential out of subprocess environments.
+		if err := os.Unsetenv(secretEnv); err != nil {
+			return err
+		}
+		bridge, err = webhook.NewGitHub(*githubRepository, secret)
+		if err != nil {
+			return err
+		}
+		bridgeListener, err = net.Listen("tcp", *githubListen)
+		if err != nil {
+			return err
+		}
+		defer bridgeListener.Close()
+		cfg.EventSources = append(cfg.EventSources, bridge.Source())
+	}
+	c := core.New(cfg)
 	if _, err := c.Recover(); err != nil {
 		return err
 	}
@@ -315,11 +350,27 @@ func serve(g globals, args []string) error {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	var webhookServer *http.Server
+	if bridge != nil {
+		webhookServer = &http.Server{Handler: bridge.Handler(c.DeliverSourceEvent),
+			ReadHeaderTimeout: 3 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 10 * time.Second}
+		defer webhookServer.Close()
+		go func() {
+			if err := webhookServer.Serve(bridgeListener); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				logger.Printf("GitHub webhook bridge stopped: %v", err)
+				stop()
+			}
+		}()
+		logger.Printf("GitHub webhook bridge listening on %s", bridgeListener.Addr())
+	}
 	go c.RunScheduler(ctx, *tick)
 	go func() {
 		<-ctx.Done()
 		sctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
+		if webhookServer != nil {
+			_ = webhookServer.Shutdown(sctx)
+		}
 		_ = srv.Shutdown(sctx)
 	}()
 	logger.Printf("service listening on %s (data %s, model provider %s)", g.socket(), g.home, *modelName)
@@ -534,7 +585,7 @@ func taskCmd(g globals, args []string) error {
 				fmt.Fprintf(w, "Task %s: schedule/name updated; version %d and its approval are unchanged.\n\n", res.Task.ID, res.Task.CurrentVersion)
 			}
 			printReview(w, res.Review)
-			fmt.Fprintf(w, "\nNext run: %s\n", fmtNext(res.Task.Task))
+			fmt.Fprintf(w, "\nNext scheduled time: %s\n", fmtNext(res.Task.Task))
 		})
 	case "list":
 		q := url.Values{}
@@ -552,7 +603,7 @@ func taskCmd(g globals, args []string) error {
 				return
 			}
 			tw := tabwriter.NewWriter(w, 0, 2, 2, ' ', 0)
-			fmt.Fprintln(tw, "ID\tNAME\tSTATUS\tVERSION\tTRIGGER\tNEXT RUN")
+			fmt.Fprintln(tw, "ID\tNAME\tSTATUS\tVERSION\tTRIGGER\tNEXT SCHEDULED TIME")
 			for _, t := range ts {
 				fmt.Fprintf(tw, "%s\t%s\t%s\tv%d\t%s\t%s\n", t.ID, t.Name, t.Status, t.CurrentVersion, shortTrigger(t.Trigger), fmtNext(t))
 			}
@@ -575,7 +626,7 @@ func taskCmd(g globals, args []string) error {
 			fmt.Fprintf(w, "  status:    %s\n", v.Status)
 			fmt.Fprintf(w, "  version:   v%d, approved %s, content %s\n", v.CurrentVersion, v.ApprovedAt.Local().Format(time.RFC3339), v.ContentHash[:12])
 			fmt.Fprintf(w, "  trigger:   %s\n", workflow.DescribeTrigger(v.Trigger))
-			fmt.Fprintf(w, "  next run:  %s\n", fmtNext(v.Task))
+			fmt.Fprintf(w, "  next scheduled time: %s\n", fmtNext(v.Task))
 			if len(v.Active) > 0 {
 				fmt.Fprintf(w, "  active:    %s\n", strings.Join(v.Active, ", "))
 			}
@@ -615,7 +666,7 @@ func taskCmd(g globals, args []string) error {
 		}
 		msg := map[string]string{
 			"pause":  "Paused %s. Its trigger is off; the workflow, state and history are kept.\n",
-			"resume": "Resumed %s. Next run: %s\n",
+			"resume": "Resumed %s. Next scheduled time: %s\n",
 			"delete": "Deleted %s. Its trigger is removed; past runs stay in `sagitta run list --task %[1]s`.\n",
 		}[sub]
 		return emitRaw(g, raw, func(w io.Writer) {
@@ -653,6 +704,59 @@ func taskCmd(g globals, args []string) error {
 		})
 	}
 	return fmt.Errorf("unknown task command %q", sub)
+}
+
+func eventCmd(g globals, args []string) error {
+	const usage = "usage: sagitta event emit <task> --source NAME --id ID [-f payload.json]"
+	if len(args) == 0 || args[0] != "emit" {
+		return errors.New(usage)
+	}
+	fs := flag.NewFlagSet("event emit", flag.ContinueOnError)
+	source := fs.String("source", "", "the task's listener source name")
+	id := fs.String("id", "", "the producer's stable event ID")
+	file := fs.String("f", "", "an optional JSON payload object (- for stdin)")
+	pos, err := parseFlags(fs, args[1:])
+	if err != nil {
+		return err
+	}
+	if len(pos) != 1 || *source == "" || *id == "" {
+		return errors.New(usage)
+	}
+	req := service.EventRequest{Source: *source, Item: workflow.EventItem{ID: *id}}
+	if *file != "" {
+		var input io.Reader = os.Stdin
+		if *file != "-" {
+			f, err := os.Open(*file)
+			if err != nil {
+				return err
+			}
+			defer f.Close()
+			input = f
+		}
+		const maxPayload = 1 << 20
+		b, err := io.ReadAll(io.LimitReader(input, maxPayload+1))
+		if err != nil {
+			return err
+		}
+		if len(b) > maxPayload || json.Unmarshal(b, &req.Item.Payload) != nil || req.Item.Payload == nil {
+			return errors.New("payload must be a JSON object within 1 MiB")
+		}
+	}
+	var receipt core.EventReceipt
+	raw, err := client.New(g.socket()).Do("POST", "/v1/tasks/"+url.PathEscape(pos[0])+"/events", nil, req, &receipt)
+	if err != nil {
+		return err
+	}
+	return emitRaw(g, raw, func(w io.Writer) {
+		switch {
+		case receipt.Run != nil:
+			fmt.Fprintf(w, "Accepted event %s, run %s.\n", *id, receipt.Run.ID)
+		case receipt.Status == "queued":
+			fmt.Fprintf(w, "Queued event %s; it runs after the active run finishes.\n", *id)
+		default:
+			fmt.Fprintf(w, "Event %s was already received.\n", *id)
+		}
+	})
 }
 
 // ---- runs ----
@@ -810,6 +914,12 @@ func printCodeActivity(w io.Writer, calls []coderun.Call, logs []string) {
 func shortTrigger(t workflow.Trigger) string {
 	if t.Type == "manual" {
 		return "manual"
+	}
+	if t.Type == "at" {
+		return "once at " + t.At
+	}
+	if t.Type == "poll" || t.Type == "listener" {
+		return workflow.DescribeTrigger(t)
 	}
 	tz := t.Timezone
 	if tz == "" {

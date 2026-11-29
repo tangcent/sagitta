@@ -16,6 +16,7 @@ import (
 	"github.com/tangcent/sagitta/internal/runner"
 	"github.com/tangcent/sagitta/internal/store"
 	"github.com/tangcent/sagitta/internal/tools"
+	"github.com/tangcent/sagitta/internal/trigger"
 	"github.com/tangcent/sagitta/internal/workflow"
 )
 
@@ -224,7 +225,7 @@ func (c *Core) SubmitDraft(id string, revision int, def workflow.Definition, sum
 	if strings.TrimSpace(summary) == "" {
 		return DraftView{}, errf(CodeInvalid, "a summary is required: two or three plain sentences for the person approving the task")
 	}
-	norm, review, props, err := c.reviewDraftProposal(def, proposed)
+	norm, review, props, err := c.reviewDraftProposal(d, def, proposed)
 	if err != nil {
 		return DraftView{}, err
 	}
@@ -383,14 +384,20 @@ func encodeDraftTools(proposed []ToolProposal) json.RawMessage {
 
 // reviewDraftProposal gives both planners draft authority. The registry
 // extended with proposed tools is local to validation and review.
-func (c *Core) reviewDraftProposal(def workflow.Definition, proposed []tools.Def) (workflow.Definition, workflow.Review, []ToolProposal, error) {
+func (c *Core) reviewDraftProposal(d store.Draft, def workflow.Definition, proposed []tools.Def) (workflow.Definition, workflow.Review, []ToolProposal, error) {
 	reg, props, err := c.propose(proposed)
 	if err != nil {
 		return workflow.Definition{}, workflow.Review{}, nil, err
 	}
 	norm, review, err := reviewWith(def, reg)
-	if err != nil || len(props) == 0 {
+	if err != nil {
 		return norm, review, props, err
+	}
+	if err := c.checkDraftTrigger(d, norm.Trigger); err != nil {
+		return norm, review, props, err
+	}
+	if len(props) == 0 {
+		return norm, review, props, nil
 	}
 	// Keep only proposals the workflow or another used proposal depends on.
 	used := make(map[string]bool)
@@ -415,6 +422,26 @@ func (c *Core) reviewDraftProposal(def workflow.Definition, proposed []tools.Def
 	return norm, review, out, nil
 }
 
+// checkDraftTrigger catches a past one-time date before review or tool publication.
+func (c *Core) checkDraftTrigger(d store.Draft, t workflow.Trigger) error {
+	if t.Type != "at" {
+		return nil
+	}
+	if d.TaskID != "" {
+		task, err := c.liveTask(d.TaskID)
+		if err != nil {
+			return err
+		}
+		if !trigger.Reconfigured(task.Trigger, t) {
+			return nil
+		}
+	}
+	if _, err := trigger.FirstFire(t, c.now()); err != nil {
+		return errf(CodeInvalid, "%v", err)
+	}
+	return nil
+}
+
 func (c *Core) runPlanner(ctx context.Context, d store.Draft) (planner.Result, workflow.Review, []ToolProposal, error) {
 	prov, err := c.plannerProvider()
 	if err != nil {
@@ -426,8 +453,8 @@ func (c *Core) runPlanner(ctx context.Context, d store.Draft) (planner.Result, w
 	}
 	var review workflow.Review
 	var proposed []ToolProposal
-	p := &planner.Planner{Provider: prov, ValidateProposal: func(def workflow.Definition, defs []tools.Def) (workflow.Definition, error) {
-		norm, checkedReview, checkedTools, err := c.reviewDraftProposal(def, defs)
+	p := &planner.Planner{Provider: prov, Probe: c.probePlannerCapability, ValidateProposal: func(def workflow.Definition, defs []tools.Def) (workflow.Definition, error) {
+		norm, checkedReview, checkedTools, err := c.reviewDraftProposal(d, def, defs)
 		if err == nil {
 			review, proposed = checkedReview, checkedTools
 		}
@@ -450,7 +477,17 @@ func (c *Core) plannerInput(d store.Draft) (planner.Input, error) {
 	if err != nil {
 		return planner.Input{}, err
 	}
-	in := planner.Input{Request: d.Body.Request, Catalog: planningOperations(reg), Sources: sources, Skills: sk, TimeZone: c.cfg.TimeZone, Now: c.now()}
+	in := planner.Input{Request: d.Body.Request, Sources: sources, EventSources: c.cfg.EventSources, Skills: sk, TimeZone: c.cfg.TimeZone, Now: c.now()}
+	for _, entry := range c.installable() {
+		in.Installable = append(in.Installable, entry.Summary())
+	}
+	connections, err := c.Connections()
+	if err != nil {
+		return planner.Input{}, err
+	}
+	for _, connection := range connections {
+		in.Connections = append(in.Connections, planner.ConnectionHint{Name: connection.Name, Title: connection.Title, Host: connection.Host})
+	}
 	if in.TimeZone == "" {
 		in.TimeZone = "UTC"
 	}
@@ -477,6 +514,7 @@ func (c *Core) plannerInput(d store.Draft) (planner.Input, error) {
 		}
 		in.CurrentWorkflow = &v.Definition
 	}
+	in.Catalog = planningOperations(reg, pinnedOperations(in.CurrentWorkflow))
 	return in, nil
 }
 
@@ -537,6 +575,9 @@ func (c *Core) RegisterDraft(id string, revision int) (DraftView, *RegisterResul
 	var def workflow.Definition
 	if err := json.Unmarshal(d.Body.Definition, &def); err != nil {
 		return DraftView{}, nil, err
+	}
+	if err := c.checkDraftTrigger(d, def.Trigger); err != nil {
+		return viewDraft(d), nil, err
 	}
 	var review workflow.Review
 	_ = json.Unmarshal(d.Body.Review, &review)
@@ -642,7 +683,18 @@ func (c *Core) TestDraftWithOptions(ctx context.Context, id string, opts DraftTe
 		}
 	}
 	r := &runner.Runner{Ops: reg, Code: c.codeConfig(), Provider: c.runtimeRouter(), RetryDelay: 500 * time.Millisecond, Now: c.now}
-	res := r.Run(ctx, def, map[string]any{})
+	var inputs map[string]map[string]any
+	switch def.Trigger.Type {
+	case "poll":
+		items, _, err := c.checkPoll(ctx, *def.Trigger.Poll, "", reg)
+		if err != nil {
+			return runner.Result{}, err
+		}
+		inputs = eventInputs(items)
+	case "listener":
+		inputs = eventInputs(nil)
+	}
+	res := r.RunWithInputs(ctx, def, nil, inputs)
 	res.State = nil
 	return res, nil
 }

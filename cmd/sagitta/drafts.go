@@ -202,7 +202,7 @@ func draftCmd(g globals, args []string) error {
 			if r.Change == "schedule_only" {
 				fmt.Fprintln(w, "Only the schedule or name changed, so the existing approval is kept.")
 			}
-			fmt.Fprintf(w, "Next run: %s\n", fmtNext(r.Task.Task))
+			fmt.Fprintf(w, "Next scheduled time: %s\n", fmtNext(r.Task.Task))
 		})
 	case "test":
 		id, e := one()

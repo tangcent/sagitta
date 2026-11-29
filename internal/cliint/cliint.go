@@ -570,17 +570,9 @@ func gh() Integration {
 					}
 					return []string{"api", "--method=GET", p}, nil
 				},
-				parse: func(stdout []byte, _ string, code int) (map[string]any, bool, error) {
-					if code != 0 {
-						return nil, false, nil
-					}
-					v, err := jsonOut(stdout)
-					if err != nil {
-						return nil, true, err
-					}
-					return map[string]any{"result": v}, true, nil
-				},
+				parse: parseCommandJSON,
 			},
+			ghCommand(),
 		},
 	}
 }

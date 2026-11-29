@@ -20,6 +20,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/tangcent/sagitta/internal/coderun"
 	"github.com/tangcent/sagitta/internal/cron"
@@ -36,15 +37,47 @@ type Definition struct {
 
 // Trigger says when the service starts a run.
 type Trigger struct {
-	// Type is "cron" or "manual". Manual tasks run only on "run now".
+	// Type selects the source that starts the workflow.
 	Type     string `json:"type"`
 	Schedule string `json:"schedule,omitempty"`
 	Timezone string `json:"timezone,omitempty"`
+	At       string `json:"at,omitempty"`
+	Poll     *Poll  `json:"poll,omitempty"`
+	Source   string `json:"source,omitempty"` // Named source for a listener.
 	// Missed is "catch_up_once" (default) or "skip".
 	Missed string `json:"missed,omitempty"`
 	// Overlap is "skip" (default and only policy): a trigger that fires while
 	// the previous run is active is recorded as skipped.
 	Overlap string `json:"overlap,omitempty"`
+}
+
+// Poll describes one read-only check. Core owns its schedule and cursor.
+type Poll struct {
+	IntervalSeconds int  `json:"interval_seconds"`
+	TimeoutSeconds  int  `json:"timeout_seconds,omitempty"`
+	EmitInitial     bool `json:"emit_initial,omitempty"`
+	Check           Step `json:"check"`
+}
+
+const TriggerEvent = "trigger_event"
+const PollState = "poll_state"
+
+// EventItem is a stable source identity and the data supplied to the workflow.
+type EventItem struct {
+	ID      string         `json:"id"`
+	Payload map[string]any `json:"payload,omitempty"`
+}
+
+// AtTime parses a one-time trigger's absolute timestamp.
+func (t Trigger) AtTime() (time.Time, error) {
+	at, err := time.Parse(time.RFC3339, t.At)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("at must be an RFC 3339 date and time with an explicit offset")
+	}
+	if at.Nanosecond()%int(time.Millisecond) != 0 {
+		return time.Time{}, fmt.Errorf("at supports at most millisecond precision")
+	}
+	return at, nil
 }
 
 // Step is one unit of work.
@@ -328,31 +361,70 @@ func Validate(d Definition, cat Catalog) (Definition, error) {
 		fail("name is required")
 	}
 	t := d.Trigger
+	if t.Type != "poll" && t.Poll != nil {
+		fail("trigger.poll is only valid for poll")
+	}
+	if t.Type != "listener" && t.Source != "" {
+		fail("trigger.source is only valid for listener")
+	}
 	switch t.Type {
 	case "cron":
+		if t.At != "" {
+			fail("trigger: cron uses schedule, not at")
+		}
 		if _, err := cron.Parse(t.Schedule, t.Timezone); err != nil {
 			fail("trigger: %v", err)
 		}
+	case "at":
+		if t.Schedule != "" || t.Timezone != "" {
+			fail("trigger: at uses a timestamp with its own offset, without schedule or timezone")
+		}
+		if _, err := t.AtTime(); err != nil {
+			fail("trigger: %v", err)
+		}
+	case "poll":
+		if t.Schedule != "" || t.Timezone != "" || t.At != "" {
+			fail("poll uses interval_seconds instead of a calendar schedule")
+		}
+		if t.Poll == nil {
+			fail("trigger.poll is required")
+		} else {
+			p, err := ValidatePoll(*t.Poll, cat)
+			if err != nil {
+				fail("trigger.poll: %v", err)
+			}
+			t.Poll = &p
+		}
+	case "listener":
+		if t.Schedule != "" || t.Timezone != "" || t.At != "" || !idPattern.MatchString(t.Source) {
+			fail("listener requires a source matching %s and has no schedule", idPattern)
+		}
 	case "manual":
-		if t.Schedule != "" {
-			fail("trigger: a manual trigger has no schedule")
+		if t.Schedule != "" || t.At != "" {
+			fail("trigger: a manual trigger has no schedule or timestamp")
 		}
 	default:
-		fail("trigger.type must be \"cron\" or \"manual\"")
+		fail("trigger.type must be cron, at, manual, poll or listener")
 	}
-	switch t.Missed {
-	case "":
-		t.Missed = "catch_up_once"
-	case "catch_up_once", "skip":
-	default:
-		fail("trigger.missed must be \"catch_up_once\" or \"skip\"")
-	}
-	switch t.Overlap {
-	case "":
-		t.Overlap = "skip"
-	case "skip":
-	default:
-		fail("trigger.overlap must be \"skip\"")
+	if t.Type == "poll" || t.Type == "listener" {
+		if t.Missed != "" || t.Overlap != "" {
+			fail("poll and listener manage source retries without missed or overlap options")
+		}
+	} else {
+		switch t.Missed {
+		case "":
+			t.Missed = "catch_up_once"
+		case "catch_up_once", "skip":
+		default:
+			fail("trigger.missed must be \"catch_up_once\" or \"skip\"")
+		}
+		switch t.Overlap {
+		case "":
+			t.Overlap = "skip"
+		case "skip":
+		default:
+			fail("trigger.overlap must be \"skip\"")
+		}
 	}
 	d.Trigger = t
 
@@ -360,8 +432,65 @@ func Validate(d Definition, cat Catalog) (Definition, error) {
 		fail("at least one step is required")
 	}
 	outputs := map[string]map[string]Type{}
-	steps := make([]Step, len(d.Steps))
-	for i, s := range d.Steps {
+	if t.Type == "poll" || t.Type == "listener" {
+		outputs[TriggerEvent] = map[string]Type{"items": TypeList}
+	}
+	steps, problems := validateSteps(d.Steps, cat, outputs)
+	errs = append(errs, problems...)
+	d.Steps = steps
+	if len(errs) > 0 {
+		return Definition{}, &ValidationError{Problems: errs}
+	}
+	return d, nil
+}
+
+// ValidatePoll also runs before a background check, against the current catalog.
+func ValidatePoll(p Poll, cat Catalog) (Poll, error) {
+	if p.IntervalSeconds < 1 || p.IntervalSeconds > 86400 {
+		return p, fmt.Errorf("interval_seconds must be between 1 and 86400")
+	}
+	if p.TimeoutSeconds == 0 {
+		p.TimeoutSeconds = min(30, p.IntervalSeconds)
+	}
+	if p.TimeoutSeconds < 1 || p.TimeoutSeconds > 60 || p.TimeoutSeconds > p.IntervalSeconds {
+		return p, fmt.Errorf("timeout_seconds must be between 1 and 60 and no greater than the interval")
+	}
+	if p.Check.Model != nil || p.Check.When != nil {
+		return p, fmt.Errorf("check must be an unconditional read-only op or code step")
+	}
+	p.Check.ID = "poll_check"
+	p.Check.TimeoutSeconds = p.TimeoutSeconds
+	outputs := map[string]map[string]Type{PollState: {"cursor": TypeString}}
+	steps, problems := validateSteps([]Step{p.Check}, cat, outputs)
+	if len(problems) != 0 {
+		return p, &ValidationError{Problems: problems}
+	}
+	p.Check = steps[0]
+	var effect Effect
+	if p.Check.Code != nil {
+		effect = CodeEffect(*p.Check.Code, cat)
+	} else {
+		name, version := SplitOp(p.Check.Op)
+		spec, _ := cat.Lookup(name, version)
+		effect = spec.ExecutionEffect()
+	}
+	if effect != EffectRead && effect != EffectNone {
+		return p, fmt.Errorf("check has %s effect; only read-only operations and code are allowed", effect)
+	}
+	if outputs[p.Check.ID]["items"] != TypeList {
+		return p, fmt.Errorf("check must return an items array")
+	}
+	if cursor, ok := outputs[p.Check.ID]["cursor"]; ok && cursor != TypeString {
+		return p, fmt.Errorf("check cursor output must be a string")
+	}
+	return p, nil
+}
+
+func validateSteps(input []Step, cat Catalog, outputs map[string]map[string]Type) ([]Step, []string) {
+	var errs []string
+	fail := func(format string, a ...any) { errs = append(errs, fmt.Sprintf(format, a...)) }
+	steps := make([]Step, len(input))
+	for i, s := range input {
 		where := fmt.Sprintf("step %d", i+1)
 		if s.ID != "" {
 			where = fmt.Sprintf("step %q", s.ID)
@@ -520,11 +649,7 @@ func Validate(d Definition, cat Catalog) (Definition, error) {
 		}
 		steps[i] = s
 	}
-	d.Steps = steps
-	if len(errs) > 0 {
-		return Definition{}, &ValidationError{Problems: errs}
-	}
-	return d, nil
+	return steps, errs
 }
 
 // ValidationError lists every problem found in a definition.
@@ -586,10 +711,25 @@ func valueType(v any) Type {
 }
 
 // ContentHash identifies the runnable content of a definition: its steps
-// with pinned operation versions. Name, description and trigger are not
-// part of it, so a schedule-only edit keeps the existing approval.
+// with pinned operation versions, the poll check, and the listener source.
+// A schedule-only edit keeps the existing approval.
 func ContentHash(d Definition) string {
-	b, err := json.Marshal(d.Steps)
+	var content any = d.Steps
+	if d.Trigger.Type == "listener" {
+		content = struct {
+			Source string `json:"listener_source"`
+			Steps  []Step `json:"steps"`
+		}{d.Trigger.Source, d.Steps}
+	}
+	if d.Trigger.Poll != nil {
+		check := d.Trigger.Poll.Check
+		check.TimeoutSeconds = 0
+		content = struct {
+			Check Step   `json:"check"`
+			Steps []Step `json:"steps"`
+		}{check, d.Steps}
+	}
+	b, err := json.Marshal(content)
 	if err != nil {
 		panic(err)
 	}
@@ -653,7 +793,15 @@ func BuildReview(d Definition, cat Catalog) Review {
 			clis[spec.CLI.Integration] = true
 		}
 	}
-	for _, s := range d.Steps {
+	steps := d.Steps
+	if d.Trigger.Poll != nil {
+		steps = append([]Step{d.Trigger.Poll.Check}, steps...)
+	}
+	for i, s := range steps {
+		isCheck := d.Trigger.Poll != nil && i == 0
+		if isCheck {
+			s.ID = "trigger.poll_check"
+		}
 		rs := ReviewStep{ID: s.ID}
 		if s.When != nil {
 			rs.When = s.When.Ref + " is " + s.When.Is
@@ -708,7 +856,11 @@ func BuildReview(d Definition, cat Catalog) Review {
 			}
 			if spec.CLI != nil {
 				rs.Kind = "cli"
-				r.Effects = append(r.Effects, fmt.Sprintf("%s (%s): runs %s (%s) as you, outside the code sandbox, with its own sign-in: %s", s.ID, spec.Effect, spec.CLI.Program, spec.CLI.Title, spec.CLI.Command))
+				command := spec.CLI.Command
+				if args, ok := s.Input["args"]; ok {
+					command += " with arguments " + string(args)
+				}
+				r.Effects = append(r.Effects, fmt.Sprintf("%s (%s): runs %s (%s) as you, outside the code sandbox, with its own sign-in: %s", s.ID, spec.Effect, spec.CLI.Program, spec.CLI.Title, command))
 			}
 			if spec.Tool != nil {
 				rs.Kind = "tool"
@@ -787,16 +939,25 @@ func PermissionEffects(p coderun.Permissions, cat Catalog) []string {
 
 // DescribeTrigger renders a trigger in one line.
 func DescribeTrigger(t Trigger) string {
+	if t.Type == "poll" && t.Poll != nil {
+		return fmt.Sprintf("Poll every %d seconds (read-only, %d-second timeout)", t.Poll.IntervalSeconds, t.Poll.TimeoutSeconds)
+	}
+	if t.Type == "listener" {
+		return "Listen for events from " + t.Source
+	}
 	if t.Type == "manual" {
 		return "manual (run now only)"
-	}
-	tz := t.Timezone
-	if tz == "" {
-		tz = "UTC"
 	}
 	missed := t.Missed
 	if missed == "" {
 		missed = "catch_up_once"
+	}
+	if t.Type == "at" {
+		return fmt.Sprintf("Once at %s; missed: %s; overlap: skip", t.At, missed)
+	}
+	tz := t.Timezone
+	if tz == "" {
+		tz = "UTC"
 	}
 	return fmt.Sprintf("cron %q in %s; missed: %s; overlap: skip", t.Schedule, tz, missed)
 }

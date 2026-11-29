@@ -237,6 +237,22 @@ func TestDashboardTaskControls(t *testing.T) {
 		req.Header.Set("Origin", origin)
 		return req
 	}
+	at := now.Add(time.Hour).Format(time.RFC3339)
+	once, err := c.Create(workflow.Definition{
+		Name: "once", Trigger: workflow.Trigger{Type: "at", At: at},
+		Steps: []workflow.Step{{ID: "record", Op: "result.log@1", Input: map[string]json.RawMessage{"value": json.RawMessage(`"once"`)}}},
+	}, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	oncePath := "/tasks/" + once.Task.ID
+	serve(signed(http.MethodGet, "/"), http.StatusOK, "Once at", at)
+	serve(signed(http.MethodGet, oncePath), http.StatusOK, "Once at", at, "Pause schedule")
+	serve(submit(oncePath+"/pause"), http.StatusSeeOther)
+	serve(signed(http.MethodGet, oncePath), http.StatusOK, "Paused", "Resume schedule")
+	serve(submit(oncePath+"/resume"), http.StatusSeeOther)
+	serve(signed(http.MethodGet, oncePath), http.StatusOK, "Once at", "Pause schedule")
+
 	serve(signed(http.MethodGet, taskPath+"/pause"), http.StatusMethodNotAllowed)
 	for _, tc := range []struct {
 		label   string

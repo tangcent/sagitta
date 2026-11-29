@@ -65,26 +65,27 @@ type Version struct {
 
 // Run is one execution record, including skipped triggers.
 type Run struct {
-	ID              string              `json:"id"`
-	TaskID          string              `json:"task_id"`
-	TaskName        string              `json:"task_name"`
-	Version         int                 `json:"version"`
-	Trigger         string              `json:"trigger"` // schedule, catch_up, manual
-	ScheduledFor    *time.Time          `json:"scheduled_for,omitempty"`
-	Status          string              `json:"status"`
-	Reason          string              `json:"reason,omitempty"`
-	Error           string              `json:"error,omitempty"`
-	CreatedAt       time.Time           `json:"created_at"`
-	StartedAt       *time.Time          `json:"started_at,omitempty"`
-	FinishedAt      *time.Time          `json:"finished_at,omitempty"`
-	Outputs         []any               `json:"outputs"`
-	ModelCalls      int                 `json:"model_calls"`
-	InputTokens     *int64              `json:"input_tokens,omitempty"`
-	OutputTokens    *int64              `json:"output_tokens,omitempty"`
-	UsageComplete   bool                `json:"usage_complete"`
-	EffectStarted   bool                `json:"effect_started"`
-	CancelRequested bool                `json:"cancel_requested"`
-	Steps           []runner.StepRecord `json:"steps,omitempty"`
+	ID              string               `json:"id"`
+	TaskID          string               `json:"task_id"`
+	TaskName        string               `json:"task_name"`
+	Version         int                  `json:"version"`
+	Trigger         string               `json:"trigger"` // schedule, catch_up, manual, poll, listener
+	EventItems      []workflow.EventItem `json:"event_items,omitempty"`
+	ScheduledFor    *time.Time           `json:"scheduled_for,omitempty"`
+	Status          string               `json:"status"`
+	Reason          string               `json:"reason,omitempty"`
+	Error           string               `json:"error,omitempty"`
+	CreatedAt       time.Time            `json:"created_at"`
+	StartedAt       *time.Time           `json:"started_at,omitempty"`
+	FinishedAt      *time.Time           `json:"finished_at,omitempty"`
+	Outputs         []any                `json:"outputs"`
+	ModelCalls      int                  `json:"model_calls"`
+	InputTokens     *int64               `json:"input_tokens,omitempty"`
+	OutputTokens    *int64               `json:"output_tokens,omitempty"`
+	UsageComplete   bool                 `json:"usage_complete"`
+	EffectStarted   bool                 `json:"effect_started"`
+	CancelRequested bool                 `json:"cancel_requested"`
+	Steps           []runner.StepRecord  `json:"steps,omitempty"`
 }
 
 var migrations = []string{
@@ -205,6 +206,27 @@ var migrations = []string{
 		name TEXT PRIMARY KEY,
 		removed_at INTEGER NOT NULL
 	);`,
+	`ALTER TABLE runs ADD COLUMN event_items_json TEXT NOT NULL DEFAULT '[]';
+	CREATE TABLE trigger_sources (
+		task_id TEXT NOT NULL REFERENCES tasks(id),
+		source_key TEXT NOT NULL,
+		cursor TEXT NOT NULL,
+		PRIMARY KEY (task_id, source_key)
+	);
+	CREATE TABLE trigger_seen (
+		task_id TEXT NOT NULL,
+		source_key TEXT NOT NULL,
+		item_id TEXT NOT NULL,
+		PRIMARY KEY (task_id, source_key, item_id),
+		FOREIGN KEY (task_id, source_key) REFERENCES trigger_sources(task_id, source_key)
+	);`,
+	// Received items stay queued until a run handles them.
+	`ALTER TABLE trigger_seen ADD COLUMN payload_json TEXT NOT NULL DEFAULT 'null';
+	ALTER TABLE trigger_seen ADD COLUMN run_id TEXT;
+	ALTER TABLE trigger_seen ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0;
+	ALTER TABLE trigger_seen ADD COLUMN done INTEGER NOT NULL DEFAULT 1;
+	CREATE INDEX trigger_seen_pending ON trigger_seen(done, run_id);
+	CREATE INDEX trigger_seen_run ON trigger_seen(run_id);`,
 }
 
 // Open opens (creating if needed) the database at path and applies
@@ -500,8 +522,11 @@ type Claim struct {
 	Trigger      string
 	ScheduledFor *time.Time
 	// SkipReason, if set, records the trigger as skipped instead of running.
-	SkipReason string
-	Now        time.Time
+	SkipReason  string
+	Now         time.Time
+	Observation *Observation
+	// SourceVersion binds an observation to the version used to produce it.
+	SourceVersion int
 }
 
 // ClaimRun records a trigger in one transaction: it advances the schedule
@@ -525,6 +550,9 @@ func (s *Store) ClaimRun(c Claim) (run Run, claimed bool, err error) {
 	if status == TaskDeleted {
 		return run, false, ErrNotFound
 	}
+	if c.Observation != nil && (status != TaskActive || version != c.SourceVersion) {
+		return run, false, nil
+	}
 	if c.ExpectedNext != nil {
 		res, err := tx.Exec(`UPDATE tasks SET next_fire_at = ? WHERE id = ? AND status = 'active' AND next_fire_at = ?`,
 			msPtr(c.NewNext), c.TaskID, ms(*c.ExpectedNext))
@@ -535,7 +563,21 @@ func (s *Store) ClaimRun(c Claim) (run Run, claimed bool, err error) {
 			return run, false, nil
 		}
 	}
-	run = Run{ID: NewID("r_"), TaskID: c.TaskID, Version: version, Trigger: c.Trigger, ScheduledFor: c.ScheduledFor, CreatedAt: c.Now, Outputs: []any{}, UsageComplete: true}
+	runID := NewID("r_")
+	var items []workflow.EventItem
+	if c.Observation != nil {
+		if err := applyObservation(tx, c.TaskID, *c.Observation); err != nil {
+			return run, false, err
+		}
+		// New items wait in the queue while another run is active.
+		if items, err = claimPending(tx, c.TaskID, c.Observation.SourceKey, runID); err != nil {
+			return run, false, err
+		}
+		if len(items) == 0 {
+			return run, false, tx.Commit()
+		}
+	}
+	run = Run{ID: runID, TaskID: c.TaskID, Version: version, Trigger: c.Trigger, ScheduledFor: c.ScheduledFor, CreatedAt: c.Now, Outputs: []any{}, EventItems: items, UsageComplete: true}
 	if c.SkipReason != "" {
 		run.Status, run.Reason = runner.StatusSkipped, c.SkipReason
 	} else {
@@ -557,9 +599,13 @@ func (s *Store) ClaimRun(c Claim) (run Run, claimed bool, err error) {
 		finished = ms(c.Now)
 		run.FinishedAt = &c.Now
 	}
-	if _, err := tx.Exec(`INSERT INTO runs(id, task_id, version, trigger, scheduled_for, status, reason, created_at, started_at, finished_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, run.ID, run.TaskID, run.Version, run.Trigger, msPtr(run.ScheduledFor),
-		run.Status, run.Reason, ms(c.Now), msPtr(run.StartedAt), finished); err != nil {
+	eventData, err := json.Marshal(items)
+	if err != nil {
+		return run, false, err
+	}
+	if _, err := tx.Exec(`INSERT INTO runs(id, task_id, version, trigger, scheduled_for, status, reason, created_at, started_at, finished_at, event_items_json)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, run.ID, run.TaskID, run.Version, run.Trigger, msPtr(run.ScheduledFor),
+		run.Status, run.Reason, ms(c.Now), msPtr(run.StartedAt), finished, string(eventData)); err != nil {
 		return run, false, err
 	}
 	return run, true, tx.Commit()
@@ -598,6 +644,9 @@ func (s *Store) FinishRun(run Run, res runner.Result, now time.Time) error {
 	if _, err := tx.Exec(`UPDATE runs SET status = ?, error = ?, finished_at = ?, outputs_json = ?, model_calls = ?,
 		input_tokens = ?, output_tokens = ?, usage_complete = ?, effect_started = ? WHERE id = ?`,
 		res.Status, res.Error, ms(now), string(outputs), res.ModelCalls, inTok, outTok, res.UsageComplete, res.EffectStarted, run.ID); err != nil {
+		return err
+	}
+	if err := settleEvents(tx, run.ID, res.Status, res.EffectStarted); err != nil {
 		return err
 	}
 	if res.Status == runner.StatusSucceeded {
@@ -671,6 +720,9 @@ func (s *Store) RecoverInterrupted(now time.Time) ([]string, error) {
 			RunInterrupted, msg, ms(now), writes > 0, id); err != nil {
 			return nil, err
 		}
+		if err := settleEvents(tx, id, RunInterrupted, writes > 0); err != nil {
+			return nil, err
+		}
 		// Steps that were mid-flight are marked interrupted too.
 		srows, err := tx.Query(`SELECT idx, record_json FROM run_steps WHERE run_id = ? AND status = 'running'`, id)
 		if err != nil {
@@ -706,15 +758,15 @@ func (s *Store) RecoverInterrupted(now time.Time) ([]string, error) {
 
 const runCols = `r.id, r.task_id, t.name, r.version, r.trigger, r.scheduled_for, r.status, r.reason, r.error, r.created_at,
 	r.started_at, r.finished_at, r.outputs_json, r.model_calls, r.input_tokens, r.output_tokens, r.usage_complete,
-	r.effect_started, r.cancel_requested`
+	r.effect_started, r.cancel_requested, r.event_items_json`
 
 func scanRun(row interface{ Scan(...any) error }) (Run, error) {
 	var r Run
 	var sched, started, finished, inTok, outTok sql.NullInt64
 	var created int64
-	var outputs string
+	var outputs, eventItems string
 	if err := row.Scan(&r.ID, &r.TaskID, &r.TaskName, &r.Version, &r.Trigger, &sched, &r.Status, &r.Reason, &r.Error, &created,
-		&started, &finished, &outputs, &r.ModelCalls, &inTok, &outTok, &r.UsageComplete, &r.EffectStarted, &r.CancelRequested); err != nil {
+		&started, &finished, &outputs, &r.ModelCalls, &inTok, &outTok, &r.UsageComplete, &r.EffectStarted, &r.CancelRequested, &eventItems); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return r, ErrNotFound
 		}
@@ -729,6 +781,9 @@ func scanRun(row interface{ Scan(...any) error }) (Run, error) {
 		r.OutputTokens = &outTok.Int64
 	}
 	_ = json.Unmarshal([]byte(outputs), &r.Outputs)
+	if err := json.Unmarshal([]byte(eventItems), &r.EventItems); err != nil {
+		return r, err
+	}
 	return r, nil
 }
 
