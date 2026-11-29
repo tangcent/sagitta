@@ -123,7 +123,7 @@ Decisions made while implementing:
 
 - Browser controls can pause or resume a schedule, start the current approved version manually, and request cancellation of an active run. Mutations use authenticated, same-origin POST requests.
 
-- Release packaging builds Apple Silicon and Intel archives and a shell installer. The installer registers the per-user service and supports `--with skills,mcp` for agent setup. An isolated smoke test covers installation, upgrade with run history intact, and rollback after a failed service registration. The first GitHub release is pending.
+- Release packaging builds Apple Silicon and Intel archives and a shell installer. The installer registers the per-user service and supports `--with skills,mcp` for agent setup. An isolated smoke test covers installation, upgrade with run history intact, and rollback after a failed service registration. [v0.1.0](https://github.com/tangcent/sagitta/releases/tag/v0.1.0) is the first macOS release.
 - Browser workflow editing, tool catalog management, and the native desktop app remain planned.
 
 ## First workflow
