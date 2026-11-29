@@ -16,6 +16,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"syscall"
 	"text/tabwriter"
@@ -38,11 +39,11 @@ import (
 const usage = `Sagitta: local workflows that run on a schedule.
 
 Usage:
-  sagitta serve [--tick 1s] [--model config|fake] [--extra-ca ca.pem]
+  sagitta serve [--tick 1s] [--model config|fake] [--extra-ca ca.pem] [--web-listen 127.0.0.1:PORT]
                                                    run the service in the foreground
   sagitta serve --github-webhook-repo owner/name --github-webhook-listen 127.0.0.1:47660
                                                    enable the GitHub PR webhook bridge
-  sagitta service install|uninstall|status|plist [--label L]
+  sagitta service install|uninstall|status|plist [--label L] [--web-listen 127.0.0.1:PORT]
                                                    manage the per-user launch agent (macOS)
 
   sagitta draft create "<what the task should do>" [--task <task>] [--planner agent|service]
@@ -276,8 +277,12 @@ func serve(g globals, args []string) error {
 	extraCA := fs.String("extra-ca", "", "PEM file of extra certificate authorities to trust for integrations, such as a GitHub Enterprise server's private CA")
 	githubRepository := fs.String("github-webhook-repo", "", "repository whose new PRs the webhook bridge accepts")
 	githubListen := fs.String("github-webhook-listen", "127.0.0.1:47660", "loopback address for the GitHub webhook bridge")
+	webListen := fs.String("web-listen", dashboard.Address, "loopback address for the web dashboard")
 	if err := fs.Parse(args); err != nil {
 		return err
+	}
+	if err := loopbackAddress("tcp4", *webListen); err != nil {
+		return fmt.Errorf("--web-listen: %w", err)
 	}
 	if err := os.MkdirAll(g.home, 0o700); err != nil {
 		return err
@@ -312,9 +317,8 @@ func serve(g globals, args []string) error {
 	var bridge *webhook.GitHub
 	var bridgeListener net.Listener
 	if *githubRepository != "" {
-		host, _, err := net.SplitHostPort(*githubListen)
-		if err != nil || !net.ParseIP(host).IsLoopback() {
-			return fmt.Errorf("GitHub webhook listener must use a loopback IP address and port")
+		if err := loopbackAddress("tcp", *githubListen); err != nil {
+			return fmt.Errorf("--github-webhook-listen: %w", err)
 		}
 		const secretEnv = "SAGITTA_GITHUB_WEBHOOK_SECRET"
 		secret := os.Getenv(secretEnv)
@@ -341,7 +345,7 @@ func serve(g globals, args []string) error {
 	if err != nil {
 		return err
 	}
-	web := dashboard.New(c, g.home, dashboard.Address)
+	web := dashboard.New(c, g.home, *webListen)
 	defer web.Close()
 	if err := web.Restore(); err != nil {
 		logger.Printf("web dashboard unavailable: %v", err)
@@ -392,6 +396,7 @@ func serviceCmd(g globals, args []string) error {
 	fs := flag.NewFlagSet("service", flag.ContinueOnError)
 	label := fs.String("label", launchd.DefaultLabel, "launch agent label")
 	modelName := fs.String("model", "config", "default runtime model provider for the service")
+	webListen := fs.String("web-listen", dashboard.Address, "loopback address for the web dashboard")
 	if err := fs.Parse(args[1:]); err != nil {
 		return err
 	}
@@ -402,10 +407,11 @@ func serviceCmd(g globals, args []string) error {
 	if exe, err = filepath.EvalSymlinks(exe); err != nil {
 		return err
 	}
-	a := launchd.Agent{Label: *label, Executable: exe, Home: g.home}
-	if *modelName != "config" {
-		a.ExtraArgs = []string{"--model", *modelName}
+	extra, err := serviceArgs(*modelName, *webListen)
+	if err != nil {
+		return err
 	}
+	a := launchd.Agent{Label: *label, Executable: exe, Home: g.home, ExtraArgs: extra}
 	switch args[0] {
 	case "plist":
 		fmt.Print(a.Plist())
@@ -443,6 +449,43 @@ func serviceCmd(g globals, args []string) error {
 		return emit(g, st, text)
 	}
 	return fmt.Errorf("unknown service command %q", args[0])
+}
+
+// serviceArgs returns the serve flags the launch agent passes on, leaving out
+// the ones that match serve's defaults.
+func serviceArgs(modelName, webListen string) ([]string, error) {
+	var args []string
+	if modelName != "config" {
+		args = append(args, "--model", modelName)
+	}
+	if webListen != dashboard.Address {
+		if err := loopbackAddress("tcp4", webListen); err != nil {
+			return nil, fmt.Errorf("--web-listen: %w", err)
+		}
+		args = append(args, "--web-listen", webListen)
+	}
+	return args, nil
+}
+
+// loopbackAddress checks that addr is a loopback IP address with a fixed
+// port, which keeps a listener reachable only from this machine. For "tcp4"
+// the address must also be IPv4, matching what the listener can bind.
+func loopbackAddress(network, addr string) error {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return fmt.Errorf("%q is not a host:port address", addr)
+	}
+	ip := net.ParseIP(host)
+	if ip == nil || !ip.IsLoopback() || (network == "tcp4" && ip.To4() == nil) {
+		if network == "tcp4" {
+			return fmt.Errorf("%q must use an IPv4 loopback address, such as 127.0.0.1:47659", addr)
+		}
+		return fmt.Errorf("%q must use a loopback IP address, such as 127.0.0.1:47660", addr)
+	}
+	if n, err := strconv.Atoi(port); err != nil || n < 1 || n > 65535 {
+		return fmt.Errorf("%q needs a port from 1 to 65535", addr)
+	}
+	return nil
 }
 
 func waitForService(ctx context.Context, socket string) error {

@@ -2,6 +2,7 @@
 package dashboard
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/json"
 	"errors"
@@ -9,8 +10,12 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/tangcent/sagitta/internal/core"
@@ -69,12 +74,46 @@ func (d *Dashboard) start() error {
 	}
 	listener, err := net.Listen("tcp4", d.address)
 	if err != nil {
-		return fmt.Errorf("start the web dashboard: %w", err)
+		hint := ""
+		if errors.Is(err, syscall.EADDRINUSE) {
+			hint = portConflictHint(d.address)
+		}
+		return fmt.Errorf("start the web dashboard on %s: %w%s", d.address, err, hint)
 	}
 	b := newBrowser(d.core, listener.Addr().String())
 	d.browser = b
 	go b.server.Serve(listener)
 	return nil
+}
+
+// portConflictHint names the process holding addr when it can be found, so a
+// conflict is actionable instead of only reported.
+func portConflictHint(addr string) string {
+	_, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return ""
+	}
+	check := fmt.Sprintf("; check the listener with \"lsof -nP -iTCP:%s -sTCP:LISTEN\"", port)
+	if runtime.GOOS != "darwin" {
+		return check
+	}
+	// The caller holds d.mu, so a slow lsof must only cost the hint.
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "lsof", "-nP", "-iTCP:"+port, "-sTCP:LISTEN", "-t").Output()
+	if err != nil {
+		return check
+	}
+	for _, pid := range strings.Fields(string(out)) {
+		comm, err := exec.CommandContext(ctx, "ps", "-o", "comm=", "-p", pid).Output()
+		if err != nil {
+			continue
+		}
+		if filepath.Base(strings.TrimSpace(string(comm))) == "sagitta" {
+			return fmt.Sprintf("; another Sagitta service (pid %s) holds this port, stop that process or turn its dashboard off%s", pid, check)
+		}
+	}
+	return check
 }
 
 // LocalControl adds dashboard controls to the private Unix-socket handler.
@@ -109,8 +148,16 @@ func (d *Dashboard) open(w http.ResponseWriter, r *http.Request) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.browser == nil {
-		controlError(w, http.StatusConflict, errors.New("web dashboard is offline; run sagitta install web"))
-		return
+		// The dashboard is enabled but did not start, such as when the port
+		// was taken at boot. Retry so the real reason reaches the user.
+		if _, err := os.Stat(d.marker); err != nil {
+			controlError(w, http.StatusConflict, errors.New("web dashboard is offline; run sagitta install web"))
+			return
+		}
+		if err := d.start(); err != nil {
+			controlError(w, http.StatusConflict, err)
+			return
+		}
 	}
 	d.signInLink(w)
 }

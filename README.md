@@ -85,7 +85,9 @@ The dashboard is off by default. With the service running, `sagitta install web`
 turns it on and opens a one-time sign-in link. Use `sagitta web open` for a new
 link or add `--print` to open it yourself. The dashboard shows task schedules,
 approved workflow versions, and the last 50 runs per view, with step results and
-model usage. It listens only at `http://127.0.0.1:47659`. Browser sessions end
+model usage. It listens only on loopback, at `http://127.0.0.1:47659` by default;
+pass `--web-listen 127.0.0.1:PORT` to `sagitta serve` or `sagitta service install`
+to pin another loopback port. Browser sessions end
 when the service stops or you run `sagitta uninstall web`.
 
 From a task page, pause or resume its schedule, run the approved workflow now,
