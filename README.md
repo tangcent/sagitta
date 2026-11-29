@@ -156,7 +156,19 @@ revision. Every test starts from empty task state and discards it afterward.
 
 `draft create "<change>" --task <task>` starts a change to an existing task the same way. Every draft command takes `--json` and returns `draft_id`, `revision`, `state`, `next_action` and `summary`, so an agent can drive it.
 
-### Initialize model providers
+### Connect a model when you first need one
+
+Open the dashboard and select **Plan workflow** on a new draft. If Codex is
+signed in, select **Use Codex to plan this workflow**. Sagitta remembers the
+account and continues the draft. You can also sign in with `codex login` or
+add a Claude or DeepSeek API key from the draft. An interactive
+`sagitta draft create` can offer a detected account in the terminal.
+
+The planner writes workflow drafts. A workflow only needs a runtime account
+if it has model steps. Its review shows the runtime accounts and any setup
+needed before those steps can run.
+
+### Manage model routes manually
 
 After installing Sagitta, inspect the service's model inventory and preview the
 default model orders:

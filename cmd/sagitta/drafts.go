@@ -1,7 +1,9 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -24,17 +26,18 @@ import (
 )
 
 type draftCmd struct {
-	Create   draftCreateCmd   `cmd:"" help:"start a task from plain words"`
-	Brief    draftBriefCmd    `cmd:"" help:"what your agent session needs to plan the draft"`
-	Submit   draftSubmitCmd   `cmd:"" help:"submit the workflow your agent session planned"`
-	Show     draftShowCmd     `cmd:"" help:"show a draft"`
-	Answer   draftAnswerCmd   `cmd:"" help:"answer a question or ask for a change"`
-	Recheck  draftRecheckCmd  `cmd:"" help:"check again the sign-in or install a draft is waiting for"`
-	Require  draftRequireCmd  `cmd:"" help:"ask for a capability that is not installed"`
-	Decide   draftDecideCmd   `cmd:"" help:"choose what to install, or decline"`
-	Register draftRegisterCmd `cmd:"" help:"approve and register the reviewed workflow"`
-	Test     draftTestCmd     `cmd:"" help:"run a guarded test of the reviewed workflow"`
-	List     draftListCmd     `cmd:"" help:"list drafts"`
+	RetryPlan draftRecheckCmd  `cmd:"" help:"resume a draft after setting up a planner"`
+	Create    draftCreateCmd   `cmd:"" help:"start a task from plain words"`
+	Brief     draftBriefCmd    `cmd:"" help:"what your agent session needs to plan the draft"`
+	Submit    draftSubmitCmd   `cmd:"" help:"submit the workflow your agent session planned"`
+	Show      draftShowCmd     `cmd:"" help:"show a draft"`
+	Answer    draftAnswerCmd   `cmd:"" help:"answer a question or ask for a change"`
+	Recheck   draftRecheckCmd  `cmd:"" help:"check again the sign-in or install a draft is waiting for"`
+	Require   draftRequireCmd  `cmd:"" help:"ask for a capability that is not installed"`
+	Decide    draftDecideCmd   `cmd:"" help:"choose what to install, or decline"`
+	Register  draftRegisterCmd `cmd:"" help:"approve and register the reviewed workflow"`
+	Test      draftTestCmd     `cmd:"" help:"run a guarded test of the reviewed workflow"`
+	List      draftListCmd     `cmd:"" help:"list drafts"`
 }
 
 type draftCreateCmd struct {
@@ -116,10 +119,34 @@ func runDraft(g globals, c *draftCmd, cmd string) error {
 		if req == "" {
 			req = strings.Join(c.Create.Words, " ")
 		}
-		if !g.json && c.Create.Planner == "service" {
-			fmt.Fprintln(os.Stderr, "Planning... (this calls the planner model)")
+		mode, option := c.Create.Planner, ""
+		if strings.TrimSpace(req) != "" && (mode == "" || mode == core.PlanByService) && interactive(g) {
+			option = confirmPlannerSetup(cl)
+			if option != "" {
+				mode = core.PlanByService
+			}
 		}
-		raw, err = cl.Do("POST", "/v1/drafts", nil, service.DraftRequest{Request: req, Task: c.Create.Task, Planner: c.Create.Planner}, &d)
+		if !g.json && mode == core.PlanByService && option == "" {
+			fmt.Fprintln(os.Stderr, "Planning...")
+		}
+		raw, err = cl.Do("POST", "/v1/drafts", nil, service.DraftRequest{Request: req, Task: c.Create.Task, Planner: mode}, &d)
+		if err == nil && d.NextAction.PlannerSetup && option != "" {
+			fmt.Fprintln(os.Stderr, "Setting up the planner and planning your workflow...")
+			saved := d
+			raw, err = retryDraftPlan(cl, d.DraftID, d.Revision, option, &d)
+			if err != nil {
+				printDraft(os.Stderr, saved)
+			}
+		}
+	case "retry-plan":
+		if e := needRevision(c.RetryPlan.Revision); e != nil {
+			return e
+		}
+		option := ""
+		if interactive(g) {
+			option = confirmPlannerSetup(cl)
+		}
+		raw, err = retryDraftPlan(cl, c.RetryPlan.Draft, c.RetryPlan.Revision, option, &d)
 	case "brief":
 		id := url.PathEscape(c.Brief.Draft)
 		var b core.AgentBrief
@@ -276,6 +303,30 @@ func runDraft(g globals, c *draftCmd, cmd string) error {
 	return emitRaw(g, raw, func(w io.Writer) { printDraft(w, d) })
 }
 
+func confirmPlannerSetup(cl *client.Client) string {
+	ctx, cancel := context.WithTimeout(context.Background(), 7*time.Second)
+	defer cancel()
+	var setup core.PlannerSetup
+	if _, err := cl.DoContext(ctx, "GET", "/v1/providers/planner-setup", nil, nil, &setup); err != nil || setup.Configured {
+		return ""
+	}
+	if setup.Option == "" {
+		fmt.Fprintln(os.Stderr, "Sign in with `codex login` or add an API key from the Sagitta dashboard to use service planning.")
+		return ""
+	}
+	fmt.Fprintf(os.Stderr, "Use %s to plan this workflow and remember it as your planner? [y/N] ", setup.Label)
+	answer, _ := bufio.NewReader(os.Stdin).ReadString('\n')
+	if strings.EqualFold(strings.TrimSpace(answer), "y") || strings.EqualFold(strings.TrimSpace(answer), "yes") {
+		return setup.Option
+	}
+	return ""
+}
+
+func retryDraftPlan(cl *client.Client, id string, revision int, option string, d *core.DraftView) (json.RawMessage, error) {
+	return cl.Do("POST", "/v1/drafts/"+url.PathEscape(id)+"/retry-plan", nil,
+		service.DraftPlanRetry{Revision: revision, Option: option}, d)
+}
+
 // staleHint adds a pointer to `draft show` for people. JSON output keeps
 // the structured error, whose current field holds the draft as it is now.
 func staleHint(g globals, err error) error {
@@ -309,6 +360,9 @@ func printDraft(w io.Writer, d core.DraftView) {
 		fmt.Fprintln(w)
 		printReview(w, *d.Review)
 		fmt.Fprintln(w)
+	}
+	if len(d.RuntimeProviders) > 0 {
+		fmt.Fprintln(w, "  runtime accounts:", strings.Join(d.RuntimeProviders, ", "))
 	}
 	for _, guidance := range d.ProviderGuidance {
 		fmt.Fprintln(w, "  model provider:", guidance.Message)

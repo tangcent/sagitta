@@ -22,29 +22,6 @@ func interactive(g globals) bool {
 		isatty.IsTerminal(os.Stdout.Fd()) && isatty.IsTerminal(os.Stderr.Fd())
 }
 
-func providerHint(g globals, command string) {
-	if !interactive(g) {
-		return
-	}
-	parts := strings.Fields(command)
-	if len(parts) != 2 {
-		return
-	}
-	switch parts[0] {
-	case "task", "run", "draft", "tool", "source", "connection", "cli", "mcp-server", "skill":
-		if parts[1] != "list" && parts[1] != "show" {
-			return
-		}
-	case "ops":
-		if parts[1] != "list" {
-			return
-		}
-	default:
-		return
-	}
-	showProviderGuidance(client.New(g.socket()), "", true)
-}
-
 func prepareWorkflowModels(g globals, c *client.Client, def *workflow.Definition) {
 	if !interactive(g) || def == nil {
 		return
@@ -53,7 +30,7 @@ func prepareWorkflowModels(g globals, c *client.Client, def *workflow.Definition
 	for _, step := range def.Steps {
 		if step.Model != nil && !seen[step.Model.Provider] {
 			seen[step.Model.Provider] = true
-			showProviderGuidance(c, step.Model.Provider, false)
+			showProviderGuidance(c, step.Model.Provider)
 		}
 	}
 }
@@ -80,27 +57,23 @@ func prepareDraftModels(g globals, c *client.Client, id string, revision int) {
 	if _, err := c.DoContext(ctx, "GET", "/v1/drafts/"+id, nil, nil, &draft); err == nil &&
 		draft.State == "ready_for_review" && (revision == 0 || draft.Revision == revision) {
 		for _, guidance := range draft.ProviderGuidance {
-			renderProviderGuidance(c, guidance, false)
+			renderProviderGuidance(c, guidance)
 		}
 	}
 }
 
-func showProviderGuidance(c *client.Client, name string, passive bool) {
-	timeout := 6 * time.Second
-	if passive {
-		timeout = time.Second
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+func showProviderGuidance(c *client.Client, name string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 	var guidance core.ProviderGuidance
 	_, err := c.DoContext(ctx, "POST", "/v1/providers/guidance", nil,
-		service.ProviderGuidanceRequest{Provider: name, Passive: passive}, &guidance)
+		service.ProviderGuidanceRequest{Provider: name}, &guidance)
 	cancel()
 	if err == nil {
-		renderProviderGuidance(c, guidance, passive)
+		renderProviderGuidance(c, guidance)
 	}
 }
 
-func renderProviderGuidance(c *client.Client, guidance core.ProviderGuidance, passive bool) {
+func renderProviderGuidance(c *client.Client, guidance core.ProviderGuidance) {
 	if guidance.Message == "" {
 		return
 	}
@@ -109,10 +82,6 @@ func renderProviderGuidance(c *client.Client, guidance core.ProviderGuidance, pa
 		if guidance.Runtime == "" {
 			fmt.Fprintln(os.Stderr, "Run `sagitta provider discover` to check local clients, or `sagitta provider add` to configure one.")
 		}
-		return
-	}
-	if passive {
-		fmt.Fprintln(os.Stderr, "A signed-in Codex CLI is available. Sagitta can offer it when a task uses a model.")
 		return
 	}
 	fmt.Fprint(os.Stderr, "Use the signed-in Codex CLI as Sagitta's default runtime provider? [y/N] ")

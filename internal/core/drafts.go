@@ -53,6 +53,7 @@ type NextAction struct {
 // DraftView is the response for every draft operation. Its first five
 // fields are the shape documented in docs/task-creation.md.
 type DraftView struct {
+	RuntimeProviders []string             `json:"runtime_providers,omitempty"`
 	ProviderGuidance []ProviderGuidance   `json:"provider_guidance,omitempty"`
 	DraftID          string               `json:"draft_id"`
 	Revision         int                  `json:"revision"`
@@ -81,7 +82,12 @@ func viewDraft(d store.Draft) DraftView {
 		v.Conversation = []store.Turn{}
 	}
 	_ = json.Unmarshal(d.Body.NextAction, &v.NextAction)
-	v.NextAction.PlannerSetup = needsPlannerSetup(d)
+	if needsPlannerSetup(d) {
+		v.NextAction = NextAction{Type: "choose", PlannerSetup: true,
+			Message: "Choose a model account to plan this workflow: open this draft in the Sagitta dashboard, " +
+				"or run `sagitta provider add <type> --planner`, then run the call below to continue.",
+			Call: fmt.Sprintf("sagitta draft retry-plan %s --revision %d", d.ID, d.Revision)}
+	}
 	if v.NextAction.Type == "" {
 		v.NextAction.Type = "none"
 	}

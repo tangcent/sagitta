@@ -161,6 +161,10 @@ func (c *Core) AddProvider(p ProviderConfig, asPlanner, asRuntime bool) (Provide
 }
 
 func (c *Core) setProvider(p ProviderConfig, asPlanner, asRuntime bool) (ProviderSettings, error) {
+	return c.setProviderWithRoles(p, asPlanner, asRuntime, true)
+}
+
+func (c *Core) setProviderWithRoles(p ProviderConfig, asPlanner, asRuntime, defaultRuntime bool) (ProviderSettings, error) {
 	ps, err := c.Providers()
 	if err != nil {
 		return ps, err
@@ -248,7 +252,7 @@ func (c *Core) setProvider(p ProviderConfig, asPlanner, asRuntime bool) (Provide
 		ps.Planner = p.Name
 		ps.Routes.Planner = nil
 	}
-	if asRuntime || ps.Runtime == "" {
+	if asRuntime || defaultRuntime && ps.Runtime == "" {
 		ps.Runtime = p.Name
 	}
 	if asRuntime {
@@ -259,11 +263,8 @@ func (c *Core) setProvider(p ProviderConfig, asPlanner, asRuntime bool) (Provide
 	} else {
 		delete(tokens, p.Name)
 	}
-	if err := c.cfg.Store.PutSetting(settingProviderTokens, tokens, c.now()); err != nil {
-		return ps, err
-	}
 	clearInlineCredentials(&ps)
-	if err := c.cfg.Store.PutSetting(settingProviders, ps, c.now()); err != nil {
+	if err := c.cfg.Store.PutSettings(map[string]any{settingProviders: ps, settingProviderTokens: tokens}, c.now()); err != nil {
 		return ps, err
 	}
 	c.pmu.Lock()

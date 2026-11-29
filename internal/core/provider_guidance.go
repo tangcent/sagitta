@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -39,10 +40,14 @@ type cachedCodex struct {
 }
 
 func (c *Core) codexStatus(ctx context.Context, path string) model.LocalClientStatus {
+	return c.cachedCodexStatus(ctx, path, false)
+}
+
+func (c *Core) cachedCodexStatus(ctx context.Context, path string, recheckSignIn bool) model.LocalClientStatus {
 	c.pmu.Lock()
 	cached := c.providerUI.codex[path]
 	c.pmu.Unlock()
-	if c.now().Before(cached.until) {
+	if c.now().Before(cached.until) && (!recheckSignIn || cached.status.Status == "signed_in") {
 		return cached.status
 	}
 	status := model.DetectCodex(ctx, c.cfg.CLIDirs, path)
@@ -118,6 +123,41 @@ func (c *Core) passiveProviderGuidance(result ProviderGuidance, passive bool) Pr
 		c.providerUI.lastHint = result
 	}
 	return result
+}
+
+// AddDraftProviderReview describes the accounts used by the reviewed
+// workflow and flags any that need setup before a model step can run.
+func (c *Core) AddDraftProviderReview(ctx context.Context, draft *DraftView) {
+	draft.ProviderGuidance = c.DraftProviderGuidance(ctx, *draft)
+	if draft.Definition == nil || draft.State != store.DraftReadyForReview {
+		return
+	}
+	ps, err := c.Providers()
+	if err != nil {
+		return
+	}
+	add := func(name string) {
+		if name != "" && !slices.Contains(draft.RuntimeProviders, name) {
+			draft.RuntimeProviders = append(draft.RuntimeProviders, name)
+		}
+	}
+	for _, step := range draft.Definition.Steps {
+		if step.Model == nil {
+			continue
+		}
+		switch {
+		case step.Model.Provider != "":
+			add(step.Model.Provider)
+		case c.cfg.Provider != nil:
+			add(c.cfg.Provider.Name())
+		case len(ps.Routes.Runtime) > 0:
+			for _, target := range ps.Routes.Runtime {
+				add(target.Provider)
+			}
+		default:
+			add(ps.Runtime)
+		}
+	}
 }
 
 // DraftProviderGuidance checks each runtime provider used by a draft in review.
