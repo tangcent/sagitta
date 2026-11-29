@@ -1,6 +1,7 @@
 package core
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -38,6 +39,11 @@ type ProviderSettings struct {
 var namePattern = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,31}$`)
 
 var efforts = map[string]bool{"": true, "low": true, "medium": true, "high": true, "xhigh": true, "max": true}
+
+// DiscoverProviderClients reports local agent CLI sign-ins from the service.
+func (c *Core) DiscoverProviderClients(ctx context.Context) []model.LocalClientStatus {
+	return model.DiscoverLocalClients(ctx, c.cfg.CLIDirs)
+}
 
 // Providers returns the provider settings.
 func (c *Core) Providers() (ProviderSettings, error) {

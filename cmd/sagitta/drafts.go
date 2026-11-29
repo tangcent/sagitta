@@ -369,7 +369,10 @@ func printTestResult(w io.Writer, r runner.Result) {
 
 func providerCmd(g globals, args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: sagitta provider set|list|remove")
+		return errors.New("usage: sagitta provider set|list|remove|discover")
+	}
+	if args[0] == "discover" {
+		return providerDiscoverCmd(g, args[1:])
 	}
 	c := client.New(g.socket())
 	sub := args[0]
