@@ -3,6 +3,8 @@ package model
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -101,5 +103,27 @@ func TestDeepSeekErrors(t *testing.T) {
 	}
 	if _, err := NewDeepSeek("ds", DeepSeekConfig{APIKeyRef: "env:SAGITTA_UNSET_DS_KEY"}); err == nil || !strings.Contains(err.Error(), "env:SAGITTA_UNSET_DS_KEY") {
 		t.Fatalf("missing key: %v", err)
+	}
+}
+
+func TestDeepSeekMarksRejectedRequests(t *testing.T) {
+	t.Setenv("SAGITTA_TEST_DS_KEY", "k")
+	for code, want := range map[int]bool{400: true, 422: true, 429: false, 500: false, 403: false} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(code)
+			w.Write([]byte(`{"error":{"message":"nope"}}`))
+		}))
+		d, err := NewDeepSeek("ds", DeepSeekConfig{APIKeyRef: "env:SAGITTA_TEST_DS_KEY", BaseURL: srv.URL})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = d.Complete(context.Background(), Request{OutputSchema: json.RawMessage(`{"type":"object"}`)})
+		srv.Close()
+		if err == nil || errors.Is(err, ErrRequestRejected) != want {
+			t.Fatalf("HTTP %d: rejected=%v, want %v (%v)", code, errors.Is(err, ErrRequestRejected), want, err)
+		}
+		if !strings.Contains(err.Error(), fmt.Sprintf("returned %d", code)) {
+			t.Fatalf("HTTP %d: message changed: %v", code, err)
+		}
 	}
 }

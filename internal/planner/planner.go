@@ -111,7 +111,7 @@ var OutputSchema = json.RawMessage(`{
 // Plan runs one planning step.
 func (p *Planner) Plan(ctx context.Context, in Input) (Result, error) {
 	if p.Provider == nil {
-		return Result{}, fmt.Errorf("no planner model provider is configured; set one with `sagitta provider set`")
+		return Result{}, fmt.Errorf("no planner model provider is configured; set one with `sagitta provider add <type> --planner`")
 	}
 	sc, err := schema.Parse(OutputSchema)
 	if err != nil {

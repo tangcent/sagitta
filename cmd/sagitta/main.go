@@ -58,9 +58,12 @@ Usage:
   sagitta draft register <draft> --revision N     approve and register the reviewed workflow
   sagitta draft list
 
+  sagitta provider add <type> [--name N] [--key TOKEN] [--key-ref env:NAME|keychain:SERVICE]
+                       [--model M] [--effort E] [--base-url URL] [--planner] [--runtime]
+                       [--cli-path PATH]          prompts for token and model when interactive
   sagitta provider set <name> [--type anthropic|deepseek|codex] [--model M] [--effort E]
-                       [--key-ref env:NAME|keychain:SERVICE] [--base-url URL] [--planner] [--runtime]
-                       [--cli-path PATH]          absolute path override for Codex
+                       [--key TOKEN] [--key-ref env:NAME|keychain:SERVICE] [--base-url URL]
+                       [--planner] [--runtime] [--cli-path PATH]
   sagitta provider list|remove <name>
   sagitta provider discover                       check local agent sign-in from the service
   sagitta provider check [name]                   check runtime provider setup and see any available offer

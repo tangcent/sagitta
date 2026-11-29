@@ -374,9 +374,11 @@ func printTestResult(w io.Writer, r runner.Result) {
 
 func providerCmd(g globals, args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: sagitta provider set|list|remove|discover|check|use-codex")
+		return errors.New("usage: sagitta provider add|set|list|remove|discover|check|use-codex")
 	}
 	switch args[0] {
+	case "add":
+		return providerAddCmd(g, args[1:])
 	case "discover":
 		return providerDiscoverCmd(g, args[1:])
 	case "check":
@@ -391,6 +393,7 @@ func providerCmd(g globals, args []string) error {
 	modelName := fs.String("model", "", "model ID (defaults depend on the provider)")
 	effort := fs.String("effort", "", "anthropic: low, medium, high, xhigh or max (default: the model's); deepseek: none, low, high or max (default none)")
 	keyRef := fs.String("key-ref", "", "where the API key lives: env:NAME or keychain:SERVICE (default: the SDK's own lookup for anthropic, env:DEEPSEEK_API_KEY for deepseek)")
+	key := fs.String("key", "", "inline API token; stored outside the provider list")
 	baseURL := fs.String("base-url", "", "API endpoint override")
 	cliPath := fs.String("cli-path", "", "absolute path to the Codex CLI, if the service cannot find it")
 	asPlanner := fs.Bool("planner", false, "use this provider to plan tasks in the service (otherwise your agent session plans)")
@@ -409,7 +412,7 @@ func providerCmd(g globals, args []string) error {
 			return fmt.Errorf("usage: sagitta provider %s <name>", sub)
 		}
 		if sub == "set" {
-			req := service.ProviderRequest{ProviderConfig: core.ProviderConfig{Type: *ptype, Model: *modelName, Effort: *effort, APIKeyRef: *keyRef, BaseURL: *baseURL, CLIPath: *cliPath}, Planner: *asPlanner, Runtime: *asRuntime}
+			req := service.ProviderRequest{ProviderConfig: core.ProviderConfig{Type: *ptype, Model: *modelName, Effort: *effort, APIKeyRef: *keyRef, BaseURL: *baseURL, CLIPath: *cliPath}, Token: *key, Planner: *asPlanner, Runtime: *asRuntime}
 			raw, err = c.Do("PUT", "/v1/providers/"+url.PathEscape(pos[0]), nil, req, &ps)
 		} else {
 			raw, err = c.Do("DELETE", "/v1/providers/"+url.PathEscape(pos[0]), nil, nil, &ps)
@@ -420,40 +423,13 @@ func providerCmd(g globals, args []string) error {
 	if err != nil {
 		return err
 	}
-	return emitRaw(g, raw, func(w io.Writer) {
-		if len(ps.Providers) == 0 {
-			fmt.Fprintln(w, "No model providers configured.")
-			return
-		}
-		tw := tabwriter.NewWriter(w, 0, 2, 2, ' ', 0)
-		fmt.Fprintln(tw, "NAME\tTYPE\tMODEL\tEFFORT\tCREDENTIAL\tROLES")
-		for _, p := range ps.Providers {
-			var roles []string
-			if ps.Planner == p.Name {
-				roles = append(roles, "planner")
-			}
-			if ps.Runtime == p.Name {
-				roles = append(roles, "runtime")
-			}
-			ref := p.APIKeyRef
-			if ref == "" {
-				ref = "(SDK default)"
-			}
-			modelName := p.Model
-			if p.Type == "codex" {
-				ref = "(Codex CLI sign-in)"
-				if modelName == "" {
-					modelName = "(CLI default)"
-				}
-			}
-			eff := p.Effort
-			if eff == "" {
-				eff = "(model default)"
-			}
-			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", p.Name, p.Type, modelName, eff, ref, strings.Join(roles, ", "))
-		}
-		tw.Flush()
-	})
+	if err := emitRaw(g, raw, func(w io.Writer) { renderProviders(w, ps) }); err != nil {
+		return err
+	}
+	if sub == "remove" {
+		return confirmProviderRoles(g, c, newCLIPrompter())
+	}
+	return nil
 }
 
 func sourceCmd(g globals, args []string) error {

@@ -156,14 +156,18 @@ revision. Every test starts from empty task state and discards it afterward.
 
 ### Model steps
 
-Model steps run unattended in the service and need a model provider. DeepSeek works through its JSON mode. The API key stays where it is; Sagitta stores only a reference to it. `keychain:SERVICE` reads a generic password from the login keychain, which also works when the service runs as a launch agent. `env:NAME` reads a variable from the service's environment (default `env:DEEPSEEK_API_KEY`).
+Model steps run unattended in the service and need a model provider. DeepSeek works through its JSON mode. Credentials normally stay where they are: `keychain:SERVICE` reads a generic password from the login keychain (also when the service runs as a launch agent), and `env:NAME` reads a variable from the service's environment (default `env:DEEPSEEK_API_KEY`). An inline token can be supplied with `--key` or typed into the interactive prompt; it is stored unencrypted in Sagitta's local database, separately from the provider list, and never printed by `provider list`, including `--json`. `provider set` keeps a stored token unless you pass a new `--key`, a `--key-ref` or a different `--type`. `provider add --name` refuses a name that already exists.
 
 ```sh
-security add-generic-password -s sagitta-deepseek -a sagitta -w   # prompts for the key
+./sagitta provider add deepseek                       # prompts for token, lists models, confirms the default
+./sagitta provider add deepseek --key "$TOKEN" --planner
+security add-generic-password -s sagitta-deepseek -a sagitta -w
 ./sagitta provider set deepseek --type deepseek --key-ref keychain:sagitta-deepseek
 ```
 
-The default model is `deepseek-flash` with thinking off (`--effort none`); `--effort low|high|max` turns it on. A Claude provider (`--type anthropic`) also works for model steps. Adding `--planner` to a provider makes the service plan drafts itself with that provider instead of handing them to your agent session; `draft create --planner agent|service` chooses per draft.
+Several providers of the same type can coexist: repeated `add deepseek` creates `deepseek`, `deepseek-2`, and so on. A default role tries them in configuration order when a call fails (not when the call was cancelled or the request itself was rejected, such as an HTTP 400 or a refusal); steps that name a provider explicitly do not switch. After add or remove, an interactive terminal shows the available providers and asks you to confirm the planner and runtime choices. `provider list` shows the assigned roles.
+
+The default model is `deepseek-flash` with thinking off (`--effort none`); `--effort low|high|max` turns it on. A Claude provider (`--type anthropic`) also works for model steps. Adding `--planner` to a provider makes the service plan drafts itself with that provider instead of handing them to your agent session; `draft create --planner agent|service` chooses per draft. Codex can only serve as runtime.
 
 `sagitta provider discover` reports Claude Code and Codex sign-in status from
 the service. To use an existing ChatGPT sign-in in the Codex CLI for scheduled
@@ -197,7 +201,7 @@ sed "s#__FIXTURE__#$PWD/examples/review-requests/fixture.json#" examples/review-
 ./sagitta run list
 ```
 
-The first run logs the explicit review request and makes one model call for the ambiguous comment. Running it again makes zero model calls, because the task remembers what it handled. Other commands: `task list|show|edit|pause|resume|delete`, `run show|cancel`, `ops list`, `draft list|show`, `provider list|remove`, `source list|remove`, and `--json` on any of them. `sagitta help` lists them all.
+The first run logs the explicit review request and makes one model call for the ambiguous comment. Running it again makes zero model calls, because the task remembers what it handled. Other commands: `task list|show|edit|pause|resume|delete`, `run show|cancel`, `ops list`, `draft list|show`, `provider add|list|remove`, `source list|remove`, and `--json` on any of them. `sagitta help` lists them all.
 
 To keep the service running after the terminal closes, install it as a per-user launch agent (macOS):
 

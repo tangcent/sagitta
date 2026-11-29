@@ -301,7 +301,7 @@ func TestPlannerFailureLeavesDraftAnswerable(t *testing.T) {
 func TestServicePlannerNotConfigured(t *testing.T) {
 	e := newEnv(t) // no planner provider, no settings
 	d, err := e.c.CreateDraft(context.Background(), "do a thing", "", core.PlanByService)
-	if err != nil || d.State != store.DraftNeedsInput || !strings.Contains(d.Error, "sagitta provider set") {
+	if err != nil || d.State != store.DraftNeedsInput || !strings.Contains(d.Error, "sagitta provider add") {
 		t.Fatalf("got %+v %v", d, err)
 	}
 }

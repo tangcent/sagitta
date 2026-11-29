@@ -33,9 +33,14 @@ type DeepSeekConfig struct {
 	// Effort is the reasoning effort: none (default), low, high or max.
 	Effort string
 	// APIKeyRef says where the API key lives: env:NAME or keychain:SERVICE.
-	// Empty means env:DEEPSEEK_API_KEY. The key is never stored by Sagitta.
+	// Empty means env:DEEPSEEK_API_KEY. The referenced key is never copied
+	// into Sagitta's settings.
 	APIKeyRef string
-	BaseURL   string
+	// APIKey is an explicitly supplied inline token. Sagitta stores it
+	// unencrypted in its local settings database (provider_tokens). It takes
+	// precedence over APIKeyRef and is never included in error messages.
+	APIKey  string
+	BaseURL string
 	// HTTPClient overrides the client (tests).
 	HTTPClient *http.Client
 }
@@ -71,9 +76,13 @@ func NewDeepSeek(name string, cfg DeepSeekConfig) (*DeepSeek, error) {
 	if cfg.HTTPClient == nil {
 		cfg.HTTPClient = &http.Client{Timeout: 5 * time.Minute}
 	}
-	key, err := ResolveSecret(cfg.APIKeyRef)
-	if err != nil {
-		return nil, fmt.Errorf("provider %s: %w", name, err)
+	key := cfg.APIKey
+	if key == "" {
+		var err error
+		key, err = ResolveSecret(cfg.APIKeyRef)
+		if err != nil {
+			return nil, fmt.Errorf("provider %s: %w", name, err)
+		}
 	}
 	return &DeepSeek{name: name, cfg: cfg, key: key}, nil
 }
@@ -183,7 +192,11 @@ func (d *DeepSeek) call(ctx context.Context, body []byte) (string, *Usage, error
 		if len(msg) > 300 {
 			msg = msg[:300]
 		}
-		return "", nil, fmt.Errorf("deepseek API returned %d: %s", resp.StatusCode, msg)
+		err := fmt.Errorf("deepseek API returned %d: %s", resp.StatusCode, msg)
+		if rejectedStatus(resp.StatusCode) {
+			err = rejected(err)
+		}
+		return "", nil, err
 	}
 	if jerr != nil {
 		return "", nil, fmt.Errorf("deepseek reply is not valid JSON: %v", jerr)
@@ -198,9 +211,9 @@ func (d *DeepSeek) call(ctx context.Context, body []byte) (string, *Usage, error
 	c := r.Choices[0]
 	switch c.FinishReason {
 	case "length":
-		return "", u, errors.New("the model reply hit the output token limit")
+		return "", u, rejected(errors.New("the model reply hit the output token limit"))
 	case "content_filter":
-		return "", u, errors.New("the model reply was blocked by the content filter")
+		return "", u, rejected(errors.New("the model reply was blocked by the content filter"))
 	}
 	return c.Message.Content, u, nil
 }

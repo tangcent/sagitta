@@ -78,9 +78,11 @@ func Handler(c *core.Core) http.Handler {
 	mux.HandleFunc("GET /v1/runs/{id}", h.getRun)
 	mux.HandleFunc("POST /v1/runs/{id}/cancel", h.cancelRun)
 	mux.HandleFunc("GET /v1/providers", h.listProviders)
+	mux.HandleFunc("POST /v1/providers", h.addProvider)
 	mux.HandleFunc("GET /v1/providers/discover", h.discoverProviderClients)
 	mux.HandleFunc("POST /v1/providers/guidance", h.providerGuidance)
 	mux.HandleFunc("POST /v1/providers/use-codex", h.useCodex)
+	mux.HandleFunc("PUT /v1/providers/roles", h.setProviderRoles)
 	mux.HandleFunc("PUT /v1/providers/{name}", h.setProvider)
 	mux.HandleFunc("DELETE /v1/providers/{name}", h.removeProvider)
 	mux.HandleFunc("GET /v1/sources", h.listSources)
@@ -312,11 +314,19 @@ func decodeInto(r *http.Request, v any) error {
 	return nil
 }
 
-// ProviderRequest sets a provider.
+// ProviderRequest sets a provider. Token is accepted only on the request so
+// it never appears in the settings returned by GET /v1/providers.
 type ProviderRequest struct {
 	core.ProviderConfig
-	Planner bool `json:"planner,omitempty"`
-	Runtime bool `json:"runtime,omitempty"`
+	Token   string `json:"token,omitempty"`
+	Planner bool   `json:"planner,omitempty"`
+	Runtime bool   `json:"runtime,omitempty"`
+}
+
+// ProviderRolesRequest updates both default roles at once.
+type ProviderRolesRequest struct {
+	Planner string `json:"planner,omitempty"`
+	Runtime string `json:"runtime,omitempty"`
 }
 
 func (h *handler) discoverProviderClients(w http.ResponseWriter, r *http.Request) {
@@ -354,6 +364,20 @@ func (h *handler) useCodex(w http.ResponseWriter, r *http.Request) {
 	write(w, ps, err)
 }
 
+// addProvider lets the core assign a unique name, so several accounts of
+// the same type can be configured; an explicit name that already exists is
+// a conflict. PUT keeps the explicit replace semantics.
+func (h *handler) addProvider(w http.ResponseWriter, r *http.Request) {
+	var req ProviderRequest
+	if err := decodeInto(r, &req); err != nil {
+		write(w, nil, err)
+		return
+	}
+	req.ProviderConfig.Token = req.Token
+	ps, err := h.c.AddProvider(req.ProviderConfig, req.Planner, req.Runtime)
+	write(w, ps, err)
+}
+
 func (h *handler) setProvider(w http.ResponseWriter, r *http.Request) {
 	var req ProviderRequest
 	if err := decodeInto(r, &req); err != nil {
@@ -361,7 +385,18 @@ func (h *handler) setProvider(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	req.Name = r.PathValue("name")
+	req.ProviderConfig.Token = req.Token
 	ps, err := h.c.SetProvider(req.ProviderConfig, req.Planner, req.Runtime)
+	write(w, ps, err)
+}
+
+func (h *handler) setProviderRoles(w http.ResponseWriter, r *http.Request) {
+	var req ProviderRolesRequest
+	if err := decodeInto(r, &req); err != nil {
+		write(w, nil, err)
+		return
+	}
+	ps, err := h.c.SetProviderRoles(req.Planner, req.Runtime)
 	write(w, ps, err)
 }
 

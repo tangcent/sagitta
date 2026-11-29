@@ -25,8 +25,13 @@ type AnthropicConfig struct {
 	// APIKeyRef says where the API key lives: "env:NAME" or
 	// "keychain:SERVICE" (macOS login keychain, generic password). Empty
 	// lets the SDK find credentials itself (ANTHROPIC_API_KEY, then an
-	// `ant auth login` profile). The key itself is never stored by Sagitta.
+	// `ant auth login` profile). The referenced key is never copied into
+	// Sagitta's settings.
 	APIKeyRef string
+	// APIKey is an explicitly supplied inline token. Sagitta stores it
+	// unencrypted in its local settings database (provider_tokens). It takes
+	// precedence over APIKeyRef and is never included in error messages.
+	APIKey string
 	// BaseURL overrides the API endpoint (tests).
 	BaseURL string
 }
@@ -46,7 +51,9 @@ func NewAnthropic(name string, cfg AnthropicConfig) (*Anthropic, error) {
 		cfg.Model = DefaultAnthropicModel
 	}
 	var opts []option.RequestOption
-	if cfg.APIKeyRef != "" {
+	if cfg.APIKey != "" {
+		opts = append(opts, option.WithAPIKey(cfg.APIKey))
+	} else if cfg.APIKeyRef != "" {
 		key, err := ResolveSecret(cfg.APIKeyRef)
 		if err != nil {
 			return nil, fmt.Errorf("provider %s: %w", name, err)
@@ -117,16 +124,20 @@ func (a *Anthropic) Complete(ctx context.Context, req Request) (Response, error)
 			if apiErr.StatusCode == 401 {
 				return Response{}, fmt.Errorf("%w: Claude API rejected the configured credential (HTTP 401)", ErrCredentials)
 			}
-			return Response{}, fmt.Errorf("claude API returned %d: %s", apiErr.StatusCode, apiErr.Error())
+			err := fmt.Errorf("claude API returned %d: %s", apiErr.StatusCode, apiErr.Error())
+			if rejectedStatus(apiErr.StatusCode) {
+				err = rejected(err)
+			}
+			return Response{}, err
 		}
 		return Response{}, err
 	}
 	usage := Usage{InputTokens: resp.Usage.InputTokens, OutputTokens: resp.Usage.OutputTokens, Known: true}
 	switch resp.StopReason {
 	case anthropic.BetaStopReasonRefusal:
-		return Response{Usage: usage}, fmt.Errorf("the model declined the request (category %q)", resp.StopDetails.Category)
+		return Response{Usage: usage}, rejected(fmt.Errorf("the model declined the request (category %q)", resp.StopDetails.Category))
 	case anthropic.BetaStopReasonMaxTokens:
-		return Response{Usage: usage}, errors.New("the model reply hit the output token limit")
+		return Response{Usage: usage}, rejected(errors.New("the model reply hit the output token limit"))
 	}
 	var text strings.Builder
 	for _, block := range resp.Content {

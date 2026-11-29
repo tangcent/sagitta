@@ -105,7 +105,7 @@ func renderProviderGuidance(c *client.Client, guidance core.ProviderGuidance, pa
 	fmt.Fprintln(os.Stderr, "Sagitta:", guidance.Message)
 	if guidance.CodexPath == "" {
 		if guidance.Runtime == "" {
-			fmt.Fprintln(os.Stderr, "Run `sagitta provider discover` to check local clients, or `sagitta provider set` to configure one.")
+			fmt.Fprintln(os.Stderr, "Run `sagitta provider discover` to check local clients, or `sagitta provider add` to configure one.")
 		}
 		return
 	}
