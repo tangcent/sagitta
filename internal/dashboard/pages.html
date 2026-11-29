@@ -1,0 +1,138 @@
+{{define "layout"}}
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{.Title}} · Sagitta</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+  <header class="top">
+    <div class="top-content">
+      <a class="brand" href="/">Sagitta</a>
+      {{if ne .Name "signin"}}
+        <nav aria-label="Dashboard">
+          <a href="/" {{if or (eq .Name "tasks") (eq .Name "task")}}aria-current="page"{{end}}>Tasks</a>
+          <a href="/runs" {{if or (eq .Name "run") (eq .Name "runs")}}aria-current="page"{{end}}>Runs</a>
+        </nav>
+      {{end}}
+    </div>
+  </header>
+  <main id="main">
+    {{if eq .Name "tasks"}}{{template "tasks" .Data}}
+    {{else if eq .Name "task"}}{{template "task" .Data}}
+    {{else if eq .Name "runs"}}{{template "history" .Data}}
+    {{else if eq .Name "run"}}{{template "run" .Data}}
+    {{else if eq .Name "signin"}}
+      <section class="panel sign-in">
+        <h1>Sign in to Sagitta</h1>
+        <p>{{.Data}}</p>
+        <pre><code>sagitta web open</code></pre>
+      </section>
+    {{else}}
+      <h1>{{.Title}}</h1>
+      <p>{{.Data}}</p>
+      <a href="/">Back to tasks</a>
+    {{end}}
+  </main>
+</body>
+</html>
+{{end}}
+
+{{define "tasks"}}
+<h1>Tasks</h1>
+{{if .}}
+<div class="table-wrap">
+  <table>
+    <caption class="sr-only">Registered tasks</caption>
+    <thead><tr><th scope="col">Task</th><th scope="col">Status</th><th scope="col">Schedule</th><th scope="col">Next run</th><th scope="col">Version</th></tr></thead>
+    <tbody>
+    {{range .}}
+      <tr>
+        <th scope="row"><a href="/tasks/{{.ID}}">{{.Name}}</a></th>
+        <td><span class="status {{.Status}}">{{label .Status}}</span></td>
+        <td>{{if .Trigger.Schedule}}<code>{{.Trigger.Schedule}}</code> <span class="muted">{{.Trigger.Timezone}}</span>{{else}}Manual{{end}}</td>
+        <td>{{clock (optionalTime .NextFireAt)}}</td>
+        <td>v{{.CurrentVersion}}</td>
+      </tr>
+    {{end}}
+    </tbody>
+  </table>
+</div>
+{{else}}
+<p class="panel empty">No tasks registered. Use the CLI or an agent to create one.</p>
+{{end}}
+{{end}}
+
+{{define "task"}}
+<a class="back" href="/">All tasks</a>
+<div class="heading"><h1>{{.Task.Name}}</h1><span class="status {{.Task.Status}}">{{label .Task.Status}}</span></div>
+{{with .Definition.Description}}<p class="description">{{.}}</p>{{end}}
+<dl class="summary panel">
+  <div><dt>Approved version</dt><dd>v{{.Task.CurrentVersion}}</dd></div>
+  <div><dt>Approved at</dt><dd>{{clock .ApprovedAt}}</dd></div>
+  <div><dt>Schedule</dt><dd>{{if .Task.Trigger.Schedule}}<code>{{.Task.Trigger.Schedule}}</code> {{.Task.Trigger.Timezone}}{{else}}Manual{{end}}</dd></div>
+  <div><dt>Next run</dt><dd>{{clock (optionalTime .Task.NextFireAt)}}</dd></div>
+</dl>
+<details class="panel"><summary>Workflow definition</summary><pre><code>{{json .Definition}}</code></pre></details>
+<h2>Recent runs</h2>
+{{template "run-table" .Runs}}
+{{end}}
+
+{{define "history"}}
+<h1>Run history</h1>
+{{template "run-table" .}}
+{{end}}
+
+{{define "run-table"}}
+{{if .}}
+<div class="table-wrap">
+  <table>
+    <caption class="sr-only">Recent runs, newest first</caption>
+    <thead><tr><th scope="col">Task</th><th scope="col">Run</th><th scope="col">Status</th><th scope="col">Version</th><th scope="col">Model calls</th></tr></thead>
+    <tbody>
+    {{range .}}
+      <tr>
+        <th scope="row"><a href="/tasks/{{.TaskID}}">{{.TaskName}}</a></th>
+        <td><a href="/runs/{{.ID}}">{{clock .CreatedAt}}</a></td>
+        <td><span class="status {{.Status}}">{{label .Status}}</span></td>
+        <td>v{{.Version}}</td>
+        <td>{{.ModelCalls}}</td>
+      </tr>
+    {{end}}
+    </tbody>
+  </table>
+</div>
+{{else}}
+<p class="panel empty">No runs recorded yet.</p>
+{{end}}
+{{end}}
+
+{{define "run"}}
+<a class="back" href="/tasks/{{.TaskID}}">{{.TaskName}}</a>
+<div class="heading"><h1>Run details</h1><span class="status {{.Status}}">{{label .Status}}</span></div>
+{{if .Error}}<p class="notice">{{.Error}}</p>{{else if .Reason}}<p class="notice">{{label .Reason}}</p>{{end}}
+<dl class="summary panel">
+  <div><dt>Workflow version</dt><dd>v{{.Version}}</dd></div>
+  <div><dt>Trigger</dt><dd>{{label .Trigger}}</dd></div>
+  <div><dt>Started</dt><dd>{{clock (optionalTime .StartedAt)}}</dd></div>
+  <div><dt>Finished</dt><dd>{{clock (optionalTime .FinishedAt)}}</dd></div>
+  <div><dt>Model calls</dt><dd>{{.ModelCalls}}</dd></div>
+  <div><dt>Input / output tokens</dt><dd>{{if and .InputTokens .OutputTokens}}{{.InputTokens}} / {{.OutputTokens}}{{else if eq .ModelCalls 0}}0 / 0{{else}}Unavailable{{end}}{{if and .InputTokens .OutputTokens (not .UsageComplete)}} <span class="muted">(partial)</span>{{end}}</dd></div>
+</dl>
+{{if .EffectStarted}}<p class="muted">A write step started during this run.</p>{{end}}
+<h2>Steps</h2>
+{{range .Steps}}
+<article class="panel step">
+  <div class="heading"><h3>{{.ID}}</h3><span class="status {{.Status}}">{{label .Status}}</span></div>
+  <code class="muted">{{.Uses}}</code>
+  {{if .Error}}<p class="notice">{{.Error}}</p>{{end}}
+  {{if .Logs}}<h4>Console output</h4><pre>{{range .Logs}}{{.}}{{"\n"}}{{end}}</pre>{{end}}
+  {{if .Calls}}<details><summary>Host calls</summary><pre>{{json .Calls}}</pre></details>{{end}}
+  {{if .Output}}<details><summary>Output</summary><pre>{{json .Output}}</pre></details>{{end}}
+</article>
+{{else}}<p class="panel empty">No steps recorded for this run.</p>{{end}}
+{{if .Outputs}}<details class="panel"><summary>Run output</summary><pre>{{json .Outputs}}</pre></details>{{end}}
+{{end}}

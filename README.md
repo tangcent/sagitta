@@ -2,7 +2,7 @@
 
 Sagitta is a local-first automation project for turning natural-language requests into inspectable workflows. An LLM helps work out the steps when you create or change a task. A background service then runs the saved workflow when its trigger fires.
 
-**Status** — Early implementation. Stages 1 to 3 of the [implementation plan](docs/implementation-plan.md) work from the CLI: plan a task from plain words in your agent session, review and register it, and let the background service run it on schedule. Workflows can include reviewed, sandboxed JavaScript and reuse versioned tools. Workflows can call GitHub with your credential, which Sagitta keeps by reference and never shows the code. Agents can drive drafts through the Sagitta skill or the MCP server (`sagitta install skills`, `sagitta install mcp`). Workflows can call tools on MCP servers you register (`sagitta mcp-server add`), and a draft can offer to install a missing one from a small curated catalog. Workflows can also run a few fixed GitHub CLI (`gh`) operations with your own `gh` sign-in, and use agent skills you store with `sagitta skill add`. Other integrations, the install script, the web dashboard and the desktop app described below are still design.
+**Status** — Early implementation. Stages 1 to 3 of the [implementation plan](docs/implementation-plan.md) work from the CLI: plan a task from plain words in your agent session, review and register it, and let the background service run it on schedule. Workflows can include reviewed, sandboxed JavaScript and reuse versioned tools. Workflows can call GitHub with your credential, which Sagitta keeps by reference and never shows the code. Agents can drive drafts through the Sagitta skill or the MCP server (`sagitta install skills`, `sagitta install mcp`). Workflows can call tools on MCP servers you register (`sagitta mcp-server add`), and a draft can offer to install a missing one from a small curated catalog. Workflows can also run a few fixed GitHub CLI (`gh`) operations with your own `gh` sign-in, and use agent skills you store with `sagitta skill add`. The optional local dashboard shows registered tasks and run history. The desktop app and other integrations described below are still design.
 
 ## Install
 
@@ -62,6 +62,13 @@ For example, ask Sagitta to check your GitHub PRs every hour and notify you in L
 | MCP server | An agent calls a Sagitta MCP tool, which invokes the CLI. |
 
 Agents such as Claude and Codex can use either integration to relay requests for user input. For example, an agent can ask whether to install an integration, guide you through GitHub or Lark sign-in, and resume the same task draft afterward.
+
+The dashboard is off by default. With the service running, `sagitta install web`
+turns it on and opens a one-time sign-in link. Use `sagitta web open` for a new
+link or add `--print` to open it yourself. The dashboard shows task schedules,
+approved workflow versions, and the last 50 runs per view, with step results and
+model usage. It listens only at `http://127.0.0.1:47659`. Browser sessions end
+when the service stops or you run `sagitta uninstall web`.
 
 ## Tasks and tools
 
