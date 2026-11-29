@@ -11,16 +11,8 @@ assets=$(cd "$2" && pwd -P)
 repo=$(cd "$(dirname "$0")/.." && pwd -P)
 work=$(mktemp -d /tmp/sagitta-package.XXXXXX)
 work=$(cd "$work" && pwd -P)
-pid=
-stop_service() {
-    if [ -n "$pid" ]; then
-        kill "$pid" 2>/dev/null || :
-        wait "$pid" || :
-        pid=
-    fi
-}
 cleanup() {
-    stop_service
+    "$work/bin/launchctl" bootout "gui/$(id -u)/dev.sagitta.service" || :
     rm -rf "$work"
 }
 trap cleanup EXIT
@@ -34,9 +26,21 @@ mkdir -p "$HOME" "$work/bin"
 cat > "$work/bin/launchctl" <<'FAKE'
 #!/bin/sh
 set -eu
+state=$TEST_LAUNCHCTL.loaded
 case $1 in
-    print) [ -f "$TEST_LAUNCHCTL.loaded" ] ;;
-    bootout) rm -f "$TEST_LAUNCHCTL.loaded" ;;
+    print) [ -f "$state" ] ;;
+    bootout)
+        if [ -f "$state" ]; then
+            pid=$(sed -n '1p' "$state")
+            socket=$(sed -n '2p' "$state")
+            kill "$pid" 2>/dev/null || :
+            for _ in 1 2 3 4 5; do
+                [ -S "$socket" ] && kill -0 "$pid" 2>/dev/null || break
+                sleep 1
+            done
+            rm -f "$state"
+        fi
+        ;;
     bootstrap)
         [ -s "$3" ]
         if [ -f "$TEST_LAUNCHCTL.failures" ]; then
@@ -47,7 +51,15 @@ case $1 in
                 exit 1
             fi
         fi
-        touch "$TEST_LAUNCHCTL.loaded"
+        executable=$(/usr/libexec/PlistBuddy -c 'Print :ProgramArguments:0' "$3")
+        home=$(/usr/libexec/PlistBuddy -c 'Print :ProgramArguments:3' "$3")
+        model=$(/usr/libexec/PlistBuddy -c 'Print :ProgramArguments:5' "$3" 2>/dev/null || printf '%s' config)
+        (
+            # bootstrap returns before the process starts, as launchd can.
+            sleep 1
+            exec "$executable" serve --home "$home" --model "$model"
+        ) </dev/null >> "$home/logs/service.log" 2>&1 &
+        printf '%s\n%s\n' "$!" "$home/sagitta.sock" > "$state"
         ;;
     *) exit 99 ;;
 esac
@@ -64,6 +76,7 @@ cat "$assets/install.sh" | sh -s -- --archive-dir "$assets" --home "$data"
 [ -x "$installed" ]
 [ -f "$TEST_LAUNCHCTL.loaded" ]
 [ "$(/usr/libexec/PlistBuddy -c 'Print :ProgramArguments:0' "$plist")" = "$(cd "$(dirname "$installed")" && pwd -P)/sagitta" ]
+"$installed" --home "$data" task list >/dev/null
 
 export TEST_SAGITTA_EXE="$installed" TEST_SAGITTA_DATA="$data"
 cat > "$work/bin/agent" <<'FAKE'
@@ -108,33 +121,17 @@ install_from_pipe
 
 "$installed" --home "$data" service install --model fake
 
-start_service() {
-    "$installed" --home "$data" serve --model fake > "$work/service.log" 2>&1 &
-    pid=$!
-    for _ in 1 2 3 4 5; do
-        if "$installed" --home "$data" task list >/dev/null 2>&1; then
-            return
-        fi
-        sleep 1
-    done
-    cat "$work/service.log" >&2
-    exit 1
-}
-start_service
 sed "s#__FIXTURE__#$repo/examples/review-requests/fixture.json#" "$repo/examples/review-requests/workflow.json" > "$work/workflow.json"
 "$installed" --home "$data" task create -f "$work/workflow.json"
 "$installed" --home "$data" task run review-requests --wait
-stop_service
 
 # Deliberately omit --home during upgrade. The data location must come from
 # the existing plist, and the task and its completed run must still exist.
 install
 [ "$(/usr/libexec/PlistBuddy -c 'Print :ProgramArguments:3' "$plist")" = "$data" ]
 [ "$(/usr/libexec/PlistBuddy -c 'Print :ProgramArguments:5' "$plist")" = fake ]
-start_service
 "$installed" --home "$data" task show review-requests >/dev/null
 "$installed" --home "$data" run list | grep -q review-requests
-stop_service
 
 # A damaged checksum must leave the previous launch agent in place.
 mkdir "$work/bad-assets"
@@ -150,6 +147,18 @@ fi
 cmp "$work/previous.plist" "$plist"
 cmp "$work/previous-binary" "$installed"
 [ ! -d "$work/other-data" ]
+
+# A loaded job with a service that cannot open its database is also a failed
+# install. Roll back the executable and launch agent just as on bootstrap failure.
+mkdir -p "$work/broken-data/sagitta.db"
+if install --home "$work/broken-data" > "$work/broken-install.log" 2>&1; then
+    echo 'Install unexpectedly accepted a service that never started.' >&2
+    exit 1
+fi
+grep -q 'did not become ready' "$work/broken-install.log"
+cmp "$work/previous.plist" "$plist"
+cmp "$work/previous-binary" "$installed"
+[ -f "$TEST_LAUNCHCTL.loaded" ]
 
 # Fail each of the new agent's bootstrap attempts, then allow the previous
 # agent to load again.

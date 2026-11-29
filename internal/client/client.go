@@ -40,6 +40,11 @@ var ErrNotRunning = errors.New("the Sagitta service is not running")
 // Do sends a request and decodes the JSON response into out. raw, if
 // non-nil, receives the response body as is.
 func (c *Client) Do(method, path string, query url.Values, body, out any) (json.RawMessage, error) {
+	return c.DoContext(context.Background(), method, path, query, body, out)
+}
+
+// DoContext sends a request that can be canceled by the caller.
+func (c *Client) DoContext(ctx context.Context, method, path string, query url.Values, body, out any) (json.RawMessage, error) {
 	var rd io.Reader
 	if body != nil {
 		b, err := json.Marshal(body)
@@ -52,7 +57,7 @@ func (c *Client) Do(method, path string, query url.Values, body, out any) (json.
 	if len(query) > 0 {
 		u += "?" + query.Encode()
 	}
-	req, err := http.NewRequest(method, u, rd)
+	req, err := http.NewRequestWithContext(ctx, method, u, rd)
 	if err != nil {
 		return nil, err
 	}

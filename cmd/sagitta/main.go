@@ -358,8 +358,15 @@ func serviceCmd(g globals, args []string) error {
 		if err != nil {
 			return err
 		}
-		return emit(g, map[string]any{"installed": true, "label": a.Label, "plist": path, "socket": g.socket()},
-			fmt.Sprintf("Installed launch agent %s (%s).\nThe service runs at login and restarts if it stops. Socket: %s\n", a.Label, path, g.socket()))
+		// launchd starts the service without the calling shell's socket override.
+		socket := filepath.Join(a.Home, "sagitta.sock")
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		if err := waitForService(ctx, socket); err != nil {
+			return fmt.Errorf("launch agent %s did not become ready on %s: %w (see %s)", a.Label, socket, err, filepath.Join(a.Home, "logs", "service.log"))
+		}
+		return emit(g, map[string]any{"installed": true, "label": a.Label, "plist": path, "socket": socket},
+			fmt.Sprintf("Installed launch agent %s (%s).\nThe service runs at login and restarts if it stops. Socket: %s\n", a.Label, path, socket))
 	case "uninstall":
 		path, err := a.Uninstall()
 		if err != nil {
@@ -376,6 +383,23 @@ func serviceCmd(g globals, args []string) error {
 		return emit(g, st, text)
 	}
 	return fmt.Errorf("unknown service command %q", args[0])
+}
+
+func waitForService(ctx context.Context, socket string) error {
+	c := client.New(socket)
+	ticker := time.NewTicker(100 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		var health map[string]string
+		if _, err := c.DoContext(ctx, "GET", "/v1/health", nil, nil, &health); err == nil && health["status"] == "ok" {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-ticker.C:
+		}
+	}
 }
 
 func yesNo(b bool) string {
