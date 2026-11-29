@@ -58,8 +58,9 @@ Usage:
   sagitta draft register <draft> --revision N     approve and register the reviewed workflow
   sagitta draft list
 
-  sagitta provider set <name> [--type anthropic|deepseek] [--model M] [--effort E]
+  sagitta provider set <name> [--type anthropic|deepseek|codex] [--model M] [--effort E]
                        [--key-ref env:NAME|keychain:SERVICE] [--base-url URL] [--planner] [--runtime]
+                       [--cli-path PATH]          absolute path override for Codex
   sagitta provider list|remove <name>
   sagitta provider discover                       check local agent sign-in from the service
   sagitta source add <name> --fixture file.json [--description "..."]

@@ -27,15 +27,24 @@ type localClient struct {
 
 // DiscoverLocalClients runs documented sign-in status checks with the
 // service's own API keys excluded from the child environment.
-func DiscoverLocalClients(ctx context.Context, dirs []string) []LocalClientStatus {
+func DiscoverLocalClients(ctx context.Context, dirs []string, codexPath string) []LocalClientStatus {
 	clients := []localClient{
 		{name: "claude", title: "Claude Code", statusArgs: []string{"auth", "status"}},
 		{name: "codex", title: "Codex", statusArgs: []string{"login", "status"}},
 	}
 	statuses := make([]LocalClientStatus, 0, len(clients))
 	for _, c := range clients {
-		path, _ := cliint.Locate(c.name, dirs)
+		var path string
+		if c.name == "codex" {
+			path = codexPath
+		}
+		if path == "" {
+			path, _ = cliint.Locate(c.name, dirs)
+		}
 		s := LocalClientStatus{Name: c.name, Title: c.title, Path: path, Status: "not_installed", UnattendedRuntime: "not_integrated"}
+		if c.name == "codex" {
+			s.UnattendedRuntime = "supported"
+		}
 		if path != "" {
 			s.Status = c.check(ctx, path)
 		}

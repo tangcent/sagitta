@@ -375,6 +375,19 @@ func TestProviderSettings(t *testing.T) {
 	if _, err := e.c.SetProvider(core.ProviderConfig{Name: "ds", Type: "deepseek", Effort: "xhigh"}, false, false); !isCode(err, core.CodeInvalid) {
 		t.Fatalf("anthropic effort accepted for deepseek: %v", err)
 	}
+	codex := core.ProviderConfig{Name: "local", Type: "codex", CLIPath: filepath.Join(dir, "codex")}
+	if _, err := e.c.SetProvider(codex, true, false); !isCode(err, core.CodeInvalid) {
+		t.Fatalf("runtime-only provider accepted for planning: %v", err)
+	}
+	withKey := codex
+	withKey.APIKeyRef = "env:SAGITTA_UNEXPECTED_KEY"
+	if _, err := e.c.SetProvider(withKey, false, false); !isCode(err, core.CodeInvalid) {
+		t.Fatalf("key reference accepted for Codex: %v", err)
+	}
+	ps, err = e.c.SetProvider(codex, false, false)
+	if err != nil || ps.Runtime != "ds" || ps.Providers[2] != codex {
+		t.Fatalf("configuring Codex changed the current default: %+v %v", ps, err)
+	}
 	if _, err := e.c.SetProvider(core.ProviderConfig{Name: "claude", APIKeyRef: "env:SAGITTA_NOT_SET"}, false, true); err != nil {
 		t.Fatal(err)
 	}

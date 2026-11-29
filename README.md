@@ -10,7 +10,7 @@ active runs.
 
 Workflows support sandboxed JavaScript, versioned tools, registered MCP servers,
 selected GitHub CLI operations, and stored skill resources. Scheduled model
-steps use an explicitly configured API provider.
+steps can use a configured API provider or the Codex CLI's existing sign-in.
 
 Install the CLI and background service from
 [GitHub Releases](https://github.com/tangcent/sagitta/releases).
@@ -154,9 +154,21 @@ security add-generic-password -s sagitta-deepseek -a sagitta -w   # prompts for 
 
 The default model is `deepseek-flash` with thinking off (`--effort none`); `--effort low|high|max` turns it on. A Claude provider (`--type anthropic`) also works for model steps. Adding `--planner` to a provider makes the service plan drafts itself with that provider instead of handing them to your agent session; `draft create --planner agent|service` chooses per draft.
 
-`sagitta provider discover` reports Claude Code and Codex sign-in status from the
-service. Scheduled model steps use an API provider configured with
-`sagitta provider set`.
+`sagitta provider discover` reports Claude Code and Codex sign-in status from
+the service. To use an existing ChatGPT sign-in in the Codex CLI for scheduled
+model steps, run:
+
+```sh
+sagitta provider set codex --type codex --runtime
+```
+
+If the service cannot find Codex, add `--cli-path "$(command -v codex)"`.
+Use a current Codex CLI and sign in as the macOS user running the service.
+Sagitta passes step instructions and inputs to Codex, which sends them to the
+model using that sign-in. This requires no Sagitta API key. Each call starts a
+fresh, noninteractive session with user configuration, shell tools, web
+search, MCP servers, and plugins disabled. Service-side workflow planning
+still uses a separately configured API provider.
 
 ### Hand-written workflows and a fake model
 
