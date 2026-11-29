@@ -163,6 +163,10 @@ sagitta provider set codex --type codex --runtime
 ```
 
 If the service cannot find Codex, add `--cli-path "$(command -v codex)"`.
+In an interactive terminal, Sagitta can offer the signed-in Codex CLI when a
+workflow needs a default model provider. Ordinary task and history commands
+show a one-time hint when setup needs attention. MCP and the Sagitta skill
+return the same guidance to the calling agent so it can ask the user.
 Use a current Codex CLI and sign in as the macOS user running the service.
 Sagitta passes step instructions and inputs to Codex, which sends them to the
 model using that sign-in. This requires no Sagitta API key. Each call starts a

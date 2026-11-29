@@ -76,6 +76,12 @@ func (c *Core) Providers() (ProviderSettings, error) {
 // default; the planner role is only ever set explicitly, because without a
 // planner provider drafts are planned by the calling agent session.
 func (c *Core) SetProvider(p ProviderConfig, asPlanner, asRuntime bool) (ProviderSettings, error) {
+	c.providerSettingsMu.Lock()
+	defer c.providerSettingsMu.Unlock()
+	return c.setProvider(p, asPlanner, asRuntime)
+}
+
+func (c *Core) setProvider(p ProviderConfig, asPlanner, asRuntime bool) (ProviderSettings, error) {
 	if !namePattern.MatchString(p.Name) {
 		return ProviderSettings{}, errf(CodeInvalid, "provider name must match %s", namePattern)
 	}
@@ -145,12 +151,16 @@ func (c *Core) SetProvider(p ProviderConfig, asPlanner, asRuntime bool) (Provide
 	}
 	c.pmu.Lock()
 	delete(c.built, p.Name)
+	delete(c.providerUI.authFailures, p.Name)
+	c.providerUI.lastHint = ProviderGuidance{}
 	c.pmu.Unlock()
 	return ps, nil
 }
 
 // RemoveProvider deletes a provider and clears the roles it held.
 func (c *Core) RemoveProvider(name string) (ProviderSettings, error) {
+	c.providerSettingsMu.Lock()
+	defer c.providerSettingsMu.Unlock()
 	ps, err := c.Providers()
 	if err != nil {
 		return ps, err
@@ -174,7 +184,15 @@ func (c *Core) RemoveProvider(name string) (ProviderSettings, error) {
 	if ps.Runtime == name {
 		ps.Runtime = ""
 	}
-	return ps, c.cfg.Store.PutSetting(settingProviders, ps, c.now())
+	if err := c.cfg.Store.PutSetting(settingProviders, ps, c.now()); err != nil {
+		return ps, err
+	}
+	c.pmu.Lock()
+	delete(c.built, name)
+	delete(c.providerUI.authFailures, name)
+	c.providerUI.lastHint = ProviderGuidance{}
+	c.pmu.Unlock()
+	return ps, nil
 }
 
 func splitRef(ref string) (string, string, error) {
@@ -220,7 +238,13 @@ func (c *Core) provider(name string) (model.Provider, error) {
 			p, err = model.NewAnthropic(pc.Name, model.AnthropicConfig{Model: pc.Model, Effort: pc.Effort, APIKeyRef: pc.APIKeyRef, BaseURL: pc.BaseURL})
 		}
 		if err != nil {
+			if errors.Is(err, model.ErrCredentials) {
+				c.rememberCredentialFailure(pc, err)
+			}
 			return nil, err
+		}
+		if pc.Type != "codex" {
+			p = observedProvider{Provider: p, core: c, config: pc}
 		}
 		if c.built == nil {
 			c.built = map[string]builtProvider{}
@@ -242,7 +266,7 @@ func (c *Core) runtimeRouter() model.Provider {
 				return nil, err
 			}
 			if ps.Runtime == "" {
-				return nil, errors.New("no model provider is configured")
+				return nil, errors.New("no model provider is configured; run `sagitta provider discover` and `sagitta provider set`")
 			}
 			name = ps.Runtime
 		}

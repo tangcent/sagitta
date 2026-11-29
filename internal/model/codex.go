@@ -32,10 +32,7 @@ func (c *Codex) Name() string { return c.name }
 const codexEnvelope = `{"type":"object","properties":{"json":{"type":"string"}},"required":["json"],"additionalProperties":false}`
 
 func (c *Codex) Complete(ctx context.Context, req Request) (Response, error) {
-	path := c.path
-	if path == "" {
-		path, _ = cliint.Locate("codex", c.dirs)
-	}
+	path := locateCodex(c.path, c.dirs)
 	if path == "" {
 		return Response{}, errors.New("Codex CLI not found by the service; install it or set --cli-path to its absolute path")
 	}

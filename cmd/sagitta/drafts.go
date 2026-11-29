@@ -181,6 +181,7 @@ func draftCmd(g globals, args []string) error {
 		if e := needRevision(); e != nil {
 			return e
 		}
+		prepareDraftModels(g, c, id, *revision)
 		var res service.RegisterResponse
 		raw, err = c.Do("POST", "/v1/drafts/"+id+"/register", nil, service.DraftAnswer{Revision: *revision}, &res)
 		var ce *core.Error
@@ -213,6 +214,7 @@ func draftCmd(g globals, args []string) error {
 				return e
 			}
 		}
+		prepareDraftModels(g, c, id, *revision)
 		var res runner.Result
 		raw, err = c.Do("POST", "/v1/drafts/"+id+"/test-run", nil, core.DraftTestOptions{Revision: *revision, AllowWrites: *allowWrites}, &res)
 		if err != nil {
@@ -287,6 +289,9 @@ func printDraft(w io.Writer, d core.DraftView) {
 		fmt.Fprintln(w)
 		printReview(w, *d.Review)
 		fmt.Fprintln(w)
+	}
+	for _, guidance := range d.ProviderGuidance {
+		fmt.Fprintln(w, "  model provider:", guidance.Message)
 	}
 	a := d.NextAction
 	fmt.Fprintf(w, "  next: %s", a.Type)
@@ -369,10 +374,15 @@ func printTestResult(w io.Writer, r runner.Result) {
 
 func providerCmd(g globals, args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: sagitta provider set|list|remove|discover")
+		return errors.New("usage: sagitta provider set|list|remove|discover|check|use-codex")
 	}
-	if args[0] == "discover" {
+	switch args[0] {
+	case "discover":
 		return providerDiscoverCmd(g, args[1:])
+	case "check":
+		return providerCheckCmd(g, args[1:])
+	case "use-codex":
+		return providerUseCodexCmd(g, args[1:])
 	}
 	c := client.New(g.socket())
 	sub := args[0]

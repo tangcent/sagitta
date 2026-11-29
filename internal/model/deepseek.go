@@ -166,6 +166,9 @@ func (d *DeepSeek) call(ctx context.Context, body []byte) (string, *Usage, error
 		return "", nil, fmt.Errorf("deepseek request failed: %w", err)
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusUnauthorized {
+		return "", nil, fmt.Errorf("%w: DeepSeek API rejected the configured credential (HTTP 401)", ErrCredentials)
+	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
 	if err != nil {
 		return "", nil, err

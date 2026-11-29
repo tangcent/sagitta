@@ -32,6 +32,8 @@ Sagitta plans a task once, here in your session, and then its background service
 
 3. Always pass the `revision` from the latest response. If the draft changed elsewhere, the command fails with `stale_revision` and `error.current` holds the draft as it is now: show the user what changed and continue from that revision. Never retry with an old revision.
 
+4. Before testing or registering, tell the user about each `provider_guidance` message in the draft response. If an entry includes `codex_path`, ask whether to switch Sagitta's default runtime to that signed-in Codex CLI. Only after explicit approval, save that unchanged entry as JSON and run `sagitta --json provider use-codex <offer.json>`. Read the draft again afterward. A model step that names a provider explicitly keeps using it. If a model run or draft test fails, show the error and use `sagitta --json provider check [name]` for current setup guidance. Ask the user to fix the sign-in or explicitly approve a different provider before retrying.
+
 ## Rules
 
 - Never ask the user for a credential, put one in a command, workflow, file or message, or read one from the keychain or environment. Credentials stay with the user; Sagitta stores where they live (`env:NAME` or `keychain:SERVICE`). If the user stored one and asks you to connect it, run `sagitta --json connection set <name> --key-ref=<reference>`.

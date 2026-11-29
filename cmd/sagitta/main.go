@@ -63,6 +63,7 @@ Usage:
                        [--cli-path PATH]          absolute path override for Codex
   sagitta provider list|remove <name>
   sagitta provider discover                       check local agent sign-in from the service
+  sagitta provider check [name]                   check runtime provider setup and see any available offer
   sagitta source add <name> --fixture file.json [--description "..."]
   sagitta source list|remove <name>
   sagitta connection set <name> --key-ref env:NAME|keychain:SERVICE [--host H]
@@ -234,6 +235,7 @@ func main() {
 	if err != nil {
 		fatal(g, err)
 	}
+	providerHint(g, cmd, rest)
 }
 
 func fatal(g globals, err error) {
@@ -503,12 +505,14 @@ func taskCmd(g globals, args []string) error {
 		var res core.RegisterResult
 		var raw json.RawMessage
 		if sub == "create" {
+			prepareWorkflowModels(g, c, &def)
 			raw, err = c.Do("POST", "/v1/tasks", nil, service.DefinitionRequest{Definition: def}, &res)
 		} else {
 			ref, rerr := needRef()
 			if rerr != nil {
 				return rerr
 			}
+			prepareWorkflowModels(g, c, &def)
 			raw, err = c.Do("PUT", "/v1/tasks/"+ref, nil, service.DefinitionRequest{Definition: def}, &res)
 		}
 		if err != nil {
@@ -595,6 +599,9 @@ func taskCmd(g globals, args []string) error {
 		if sub == "delete" {
 			method, path = "DELETE", "/v1/tasks/"+ref
 		}
+		if sub == "resume" {
+			prepareSavedTask(g, c, ref)
+		}
 		var t store.Task
 		raw, err := c.Do(method, path, nil, nil, &t)
 		if err != nil {
@@ -617,6 +624,7 @@ func taskCmd(g globals, args []string) error {
 		if err != nil {
 			return err
 		}
+		prepareSavedTask(g, c, ref)
 		q := url.Values{}
 		if *wait {
 			q.Set("wait", "1")
