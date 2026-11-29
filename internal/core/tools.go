@@ -41,6 +41,9 @@ func (c *Core) registry() (*ops.Registry, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := c.addSkills(base); err != nil {
+		return nil, err
+	}
 	c.reg = tools.Extend(base, vs)
 	return c.reg, nil
 }

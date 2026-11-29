@@ -85,6 +85,9 @@ type Config struct {
 	// CLIDirs are folders searched first for curated command-line
 	// programs such as gh (tests).
 	CLIDirs []string
+	// SkillDirs are the agent skills folders `skill list --available`
+	// looks in. Nil means the known clients' folders in the home folder.
+	SkillDirs []string
 }
 
 // Core coordinates tasks and runs.

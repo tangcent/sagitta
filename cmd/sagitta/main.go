@@ -72,6 +72,11 @@ Usage:
   sagitta mcp-server list
   sagitta mcp-server show|refresh|remove <name>
 
+  sagitta skill list [--available]                show stored skills, or the skills installed for your agents
+  sagitta skill review|add <folder> [--name N]    store a copy of an installed skill for workflows to use
+  sagitta skill show <name>[@version] [--file P]  show a stored version, or print one of its files
+  sagitta skill remove <name>
+
   sagitta mcp                                     serve the Sagitta MCP server on stdio, for agent clients
   sagitta install skills [--dir DIR] [--print]    install the Sagitta skill for agent clients
   sagitta install mcp                             show how to add the MCP server to agent clients
@@ -208,6 +213,8 @@ func main() {
 		err = mcpCmd(g, rest)
 	case "mcp-server", "mcp-servers":
 		err = mcpServerCmd(g, rest)
+	case "skill", "skills":
+		err = skillCmd(g, rest)
 	case "install":
 		err = installCmd(g, rest)
 	default:
@@ -711,6 +718,9 @@ func printReview(w io.Writer, r workflow.Review) {
 	}
 	fmt.Fprintf(w, "  model steps: %d\n", r.ModelSteps)
 	fmt.Fprintf(w, "  pinned operations: %s\n", strings.Join(r.Dependencies, ", "))
+	if len(r.Skills) > 0 {
+		fmt.Fprintf(w, "  pinned skills: %s\n", strings.Join(r.Skills, ", "))
+	}
 	fmt.Fprintf(w, "  content hash: %s\n", r.ContentHash[:12])
 	for _, c := range r.Code {
 		fmt.Fprintf(w, "  code of step %s (approving this version approves exactly this code):\n", c.ID)

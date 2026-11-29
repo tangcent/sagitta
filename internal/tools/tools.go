@@ -86,6 +86,9 @@ func Validate(d Def, cat workflow.Catalog, builtin func(name string) bool) (Def,
 		}
 		d.Permissions.Ops[i] = spec.Ref()
 	}
+	for _, p := range workflow.CheckSkills(d.Permissions, cat) {
+		fail("permissions.skills: %s", p)
+	}
 	if _, err := outputs(d.OutputSchema); err != nil {
 		fail("output_schema: %v", err)
 	}

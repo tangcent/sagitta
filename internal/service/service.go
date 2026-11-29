@@ -89,6 +89,13 @@ func Handler(c *core.Core) http.Handler {
 	mux.HandleFunc("GET /v1/mcp-servers/{name}", h.getMCPServer)
 	mux.HandleFunc("POST /v1/mcp-servers/{name}/refresh", h.refreshMCPServer)
 	mux.HandleFunc("DELETE /v1/mcp-servers/{name}", h.removeMCPServer)
+	mux.HandleFunc("GET /v1/skills", h.listSkills)
+	mux.HandleFunc("GET /v1/skills/available", h.availableSkills)
+	mux.HandleFunc("POST /v1/skills/review", h.reviewSkill)
+	mux.HandleFunc("POST /v1/skills", h.addSkill)
+	mux.HandleFunc("GET /v1/skills/{name}", h.getSkill)
+	mux.HandleFunc("GET /v1/skills/{name}/file", h.skillFile)
+	mux.HandleFunc("DELETE /v1/skills/{name}", h.removeSkill)
 	mux.HandleFunc("GET /v1/clis", h.listCLIs)
 	mux.HandleFunc("POST /v1/clis/{name}/check", h.checkCLI)
 	mux.HandleFunc("GET /v1/connections", h.listConnections)
@@ -388,6 +395,87 @@ func (h *handler) refreshMCPServer(w http.ResponseWriter, r *http.Request) {
 
 func (h *handler) removeMCPServer(w http.ResponseWriter, r *http.Request) {
 	err := h.c.RemoveMCPServer(r.PathValue("name"))
+	write(w, map[string]bool{"removed": err == nil}, err)
+}
+
+// SkillRequest names a skill folder to review or add. Dir must be
+// absolute: the service does not share the caller's working folder.
+type SkillRequest struct {
+	Dir  string `json:"dir"`
+	Name string `json:"name,omitempty"`
+}
+
+func (h *handler) skillRequest(w http.ResponseWriter, r *http.Request) (SkillRequest, bool) {
+	var req SkillRequest
+	if err := decodeInto(r, &req); err != nil {
+		write(w, nil, err)
+		return req, false
+	}
+	if !filepath.IsAbs(req.Dir) {
+		write(w, nil, &core.Error{Code: core.CodeInvalid, Message: "dir must be an absolute path"})
+		return req, false
+	}
+	return req, true
+}
+
+func (h *handler) listSkills(w http.ResponseWriter, r *http.Request) {
+	ss, err := h.c.ListSkills()
+	write(w, ss, err)
+}
+
+func (h *handler) availableSkills(w http.ResponseWriter, r *http.Request) {
+	ss, err := h.c.AvailableSkills()
+	write(w, ss, err)
+}
+
+func (h *handler) reviewSkill(w http.ResponseWriter, r *http.Request) {
+	if req, ok := h.skillRequest(w, r); ok {
+		v, err := h.c.ReviewSkill(req.Dir, req.Name)
+		write(w, v, err)
+	}
+}
+
+func (h *handler) addSkill(w http.ResponseWriter, r *http.Request) {
+	if req, ok := h.skillRequest(w, r); ok {
+		v, err := h.c.AddSkill(req.Dir, req.Name, "cli")
+		write(w, v, err)
+	}
+}
+
+func skillVersion(r *http.Request) (int, error) {
+	q := r.URL.Query().Get("version")
+	if q == "" {
+		return 0, nil
+	}
+	n, err := strconv.Atoi(q)
+	if err != nil || n < 1 {
+		return 0, &core.Error{Code: core.CodeInvalid, Message: "version must be a positive number"}
+	}
+	return n, nil
+}
+
+func (h *handler) getSkill(w http.ResponseWriter, r *http.Request) {
+	ver, err := skillVersion(r)
+	if err != nil {
+		write(w, nil, err)
+		return
+	}
+	v, err := h.c.GetSkill(r.PathValue("name"), ver)
+	write(w, v, err)
+}
+
+func (h *handler) skillFile(w http.ResponseWriter, r *http.Request) {
+	ver, err := skillVersion(r)
+	if err != nil {
+		write(w, nil, err)
+		return
+	}
+	f, err := h.c.SkillFile(r.PathValue("name"), ver, r.URL.Query().Get("path"))
+	write(w, f, err)
+}
+
+func (h *handler) removeSkill(w http.ResponseWriter, r *http.Request) {
+	err := h.c.RemoveSkill(r.PathValue("name"))
 	write(w, map[string]bool{"removed": err == nil}, err)
 }
 

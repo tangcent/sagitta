@@ -50,7 +50,13 @@ func TestAgentEntryPoints(t *testing.T) {
 	serveLog := &lockedBuffer{}
 	srv := exec.Command(bin, "--home="+home, "serve", "--tick", "1h", "--extra-ca", ca)
 	fakeGH := testutil.NewFakeGH(t)
-	srv.Env = append(os.Environ(), "SAGITTA_E2E_TOKEN=ghp_e2e_secret", "PATH="+fakeGH.Dir+":"+os.Getenv("PATH"))
+	// The service looks for agents' skills in its own home folder.
+	userHome := t.TempDir()
+	skillDir := filepath.Join(userHome, ".claude", "skills", "triage")
+	os.MkdirAll(skillDir, 0o755)
+	os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte("---\nname: triage\ndescription: Label comments.\n---\nUse rules.json.\n"), 0o644)
+	os.WriteFile(filepath.Join(skillDir, "rules.json"), []byte(`{"words":["asap"]}`), 0o644)
+	srv.Env = append(os.Environ(), "SAGITTA_E2E_TOKEN=ghp_e2e_secret", "PATH="+fakeGH.Dir+":"+os.Getenv("PATH"), "HOME="+userHome)
 	srv.Stdout, srv.Stderr = serveLog, serveLog
 	if err := srv.Start(); err != nil {
 		t.Fatal(err)
@@ -96,6 +102,20 @@ func TestAgentEntryPoints(t *testing.T) {
 	}
 	if v, ok := cli("cli", "check", "nope"); ok || v["error"].(map[string]any)["code"] != "not_found" {
 		t.Fatalf("cli check of an unknown program: %v", v)
+	}
+	// Installed skills: found in the agent's folder, stored, and read back
+	// as code steps read them.
+	if v, ok := cli("skill", "list", "--available"); !ok || len(v["items"].([]any)) != 1 || v["items"].([]any)[0].(map[string]any)["add"] != "sagitta skill add "+skillDir {
+		t.Fatalf("skill list --available: %v", v)
+	}
+	if v, ok := cli("skill", "add", skillDir); !ok || v["name"] != "triage" || v["version"] != float64(1) || v["created"] != true {
+		t.Fatalf("skill add: %v", v)
+	}
+	if v, ok := cli("skill", "show", "triage@1", "--file", "rules.json"); !ok || v["content"] != `{"words":["asap"]}` {
+		t.Fatalf("skill show --file: %v", v)
+	}
+	if v, ok := cli("skill", "show", "triage@2"); ok || v["error"].(map[string]any)["code"] != "not_found" {
+		t.Fatalf("skill show of a missing version: %v", v)
 	}
 	signIn := func() {
 		t.Helper()

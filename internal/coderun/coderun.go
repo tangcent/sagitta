@@ -3,7 +3,7 @@
 //
 // The worker runs the code in an embedded interpreter that has no file,
 // network or process access of its own. Everything the code may touch goes
-// through host calls (fetch, readFile, op) that this package checks against
+// through host calls (fetch, readFile, readSkillFile, op) that this package checks against
 // the step's declared permissions before acting. The worker process also
 // runs under an operating-system sandbox that denies network access, file
 // writes, reads outside the system libraries, and starting other programs,
@@ -68,11 +68,16 @@ type Permissions struct {
 	// service adds to requests to that connection's host. The code never
 	// sees the credential, and the host must still be declared above.
 	Connections []string `json:"connections,omitempty"`
+	// Skills are stored skill versions ("name@version") whose files the
+	// code may read with readSkillFile. They are copies taken when the
+	// skill was added, so the files cannot change after approval.
+	Skills []string `json:"skills,omitempty"`
 }
 
 var (
 	hostPattern = regexp.MustCompile(`^[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:[0-9]{1,5})?$`)
 	opPattern   = regexp.MustCompile(`^[a-z][a-z0-9_.]*@[0-9]+$`)
+	skillRef    = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}@[1-9][0-9]*$`)
 )
 
 // Validate checks the permission list itself.
@@ -91,6 +96,11 @@ func (p Permissions) Validate() error {
 	for _, o := range p.Ops {
 		if !opPattern.MatchString(o) {
 			problems = append(problems, fmt.Sprintf("op %q must be written name@version", o))
+		}
+	}
+	for _, k := range p.Skills {
+		if !skillRef.MatchString(k) {
+			problems = append(problems, fmt.Sprintf("skill %q must be written name@version", k))
 		}
 	}
 	seen := map[string]bool{}
@@ -135,6 +145,10 @@ type Config struct {
 	// connection fails before it starts when this is nil or returns an
 	// error, so it never runs half signed in.
 	Credentials func(ctx context.Context, name string) (connect.Credential, error)
+	// SkillFile returns a file of a stored skill version ("name@version"),
+	// by its path inside the skill. Code that reads a skill fails when it
+	// is nil.
+	SkillFile func(ctx context.Context, skill, path string) (string, error)
 }
 
 // Call records one host call the code made.
@@ -411,6 +425,31 @@ func (h *host) call(ctx context.Context, kind string, args json.RawMessage) (jso
 			return nil, fail(fmt.Errorf("%s is larger than %d bytes", a.Path, MaxReadBytes))
 		}
 		out, _ := json.Marshal(string(b))
+		return out, nil
+	case "read_skill_file":
+		var a struct {
+			Skill string `json:"skill"`
+			Path  string `json:"path"`
+		}
+		if err := json.Unmarshal(args, &a); err != nil {
+			return nil, fail(err)
+		}
+		rec.Target = a.Skill + ":" + a.Path
+		allowed := false
+		for _, k := range h.perms.Skills {
+			allowed = allowed || k == a.Skill
+		}
+		if !allowed {
+			return nil, deny("skill %s is not in this step's permissions", a.Skill)
+		}
+		if h.cfg.SkillFile == nil {
+			return nil, fail(errors.New("no skills are available"))
+		}
+		text, err := h.cfg.SkillFile(ctx, a.Skill, a.Path)
+		if err != nil {
+			return nil, fail(err)
+		}
+		out, _ := json.Marshal(text)
 		return out, nil
 	case "op":
 		var a struct {

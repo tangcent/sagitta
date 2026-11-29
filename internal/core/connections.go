@@ -236,6 +236,7 @@ func resolveCredential(in connect.Integration, cc ConnectionConfig) (connect.Cre
 func (c *Core) codeConfig() coderun.Config {
 	cfg := c.cfg.Code
 	cfg.Credentials = c.credential
+	cfg.SkillFile = c.skillFile
 	return cfg
 }
 

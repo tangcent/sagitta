@@ -382,7 +382,11 @@ func (c *Core) plannerInput(d store.Draft) (planner.Input, error) {
 	if err != nil {
 		return planner.Input{}, err
 	}
-	in := planner.Input{Request: d.Body.Request, Catalog: reg.List(), Sources: sources, TimeZone: c.cfg.TimeZone, Now: c.now()}
+	sk, err := c.plannerSkills()
+	if err != nil {
+		return planner.Input{}, err
+	}
+	in := planner.Input{Request: d.Body.Request, Catalog: reg.List(), Sources: sources, Skills: sk, TimeZone: c.cfg.TimeZone, Now: c.now()}
 	if in.TimeZone == "" {
 		in.TimeZone = "UTC"
 	}

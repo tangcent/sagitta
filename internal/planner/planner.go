@@ -30,6 +30,18 @@ type Source struct {
 	Description string `json:"description,omitempty"`
 }
 
+// Skill is a stored skill version the planner may draw on.
+type Skill struct {
+	// Ref is how code steps pin it: "name@version".
+	Ref         string   `json:"ref"`
+	Description string   `json:"description"`
+	Files       []string `json:"files"`
+	// Instructions is SKILL.md without its front matter; Truncated is set
+	// when it was cut to fit, and the rest can be read from code.
+	Instructions string `json:"instructions"`
+	Truncated    bool   `json:"truncated,omitempty"`
+}
+
 // Turn is one exchange in the draft conversation.
 type Turn struct {
 	Role string `json:"role"`
@@ -43,6 +55,7 @@ type Input struct {
 	CurrentWorkflow *workflow.Definition `json:"current_workflow,omitempty"`
 	Catalog         []workflow.OpSpec    `json:"catalog"`
 	Sources         []Source             `json:"sources"`
+	Skills          []Skill              `json:"skills"`
 	TimeZone        string               `json:"local_time_zone"`
 	Now             time.Time            `json:"now"`
 	Errors          []string             `json:"previous_attempt_errors,omitempty"`
@@ -181,9 +194,10 @@ A workflow document has this shape:
 - A code step looks like {"id": "...", "code": {"source": "function main(input) { ... return {...}; }", "output_schema": {...}, "permissions": {...}}, "input": {...}}. main receives the step's inputs as one object and must return an object matching output_schema (same rules as a model step). The code has no network, file, timer or module access of its own. It can only call:
   - sagitta.fetch(url, {method, headers, body}) returning {status, headers, body}: https only, to hosts in permissions.hosts (GET and HEAD) or permissions.write_hosts (any method).
   - sagitta.readFile(path) returning the file's text: only within the absolute paths in permissions.read_paths.
+  - sagitta.readSkillFile("name@version", "path/in/skill") returning the text of a file of a stored skill: only skills in permissions.skills, by a path from that skill's files.
   - sagitta.op("name@version", input) returning the operation's outputs: only operations in permissions.ops.
   - console.log(...) for the run log.
-  These calls are synchronous; do not use async or await. A call outside the permissions throws. permissions has the optional lists hosts, write_hosts, read_paths, ops and connections; list only what the code needs. A code step times out after 30 seconds unless timeout_seconds says otherwise.
+  These calls are synchronous; do not use async or await. A call outside the permissions throws. permissions has the optional lists hosts, write_hosts, read_paths, ops, connections and skills; list only what the code needs. A code step times out after 30 seconds unless timeout_seconds says otherwise.
 
   To call an API as the user, list the integration in permissions.connections, for example "connections": ["github"] for GitHub's API at api.github.com. Sagitta adds the user's credential to requests to that integration's host, which must also be in hosts or write_hosts. The code never sees the credential: never put tokens in code, inputs or headers, and never ask the user for one. If the user is not signed in, Sagitta asks them to sign in after the workflow is submitted. Known integrations: github.
 
@@ -199,7 +213,7 @@ When a code step does something general that other tasks would likely need, such
   "inputs": {"<name>": {"type": "string|number|bool|list|object|any", "required": true, "description": "..."}},
   "output_schema": {"type": "object", "properties": {...}},
   "source": "function main(input) { ... }",
-  "permissions": {"hosts": [], "write_hosts": [], "read_paths": [], "ops": [], "connections": []}
+  "permissions": {"hosts": [], "write_hosts": [], "read_paths": [], "ops": [], "connections": [], "skills": []}
 }
 
 The source follows the same rules as a code step. Keep anything specific to one task, such as a particular repository, in the workflow's inputs, not in the tool. A new tool is reviewed and approved together with the workflow that first uses it; refer to it from steps by its bare name, and Sagitta pins the new version.
@@ -211,6 +225,16 @@ Catalog entries with an "mcp" field are tools on MCP servers the user registered
 ## Command-line programs
 
 Catalog entries with a "cli" field run a curated command-line program, such as the GitHub CLI, with its own sign-in, named "cli.<program>.<operation>@<version>". Sagitta owns their argument templates: each input becomes one argument, so pass plain values, not flags or shell text. Use them when the user already works with that program, so the task needs no new credential. The user must install the program and sign in to it before the task is registered; Sagitta asks for that after review. They run outside the code sandbox, so treat a write effect as real.
+
+## Installed skills
+
+The input's skills are agent skills the user added to Sagitta, each a stored copy of a skill folder, written "name@version". Use one when it covers how part of the task should be done. The saved workflow runs without any agent, so a skill helps only through what the workflow itself carries:
+
+- Copy the rules a model step needs from the skill's instructions into that step's instructions.
+- Read companion files the skill provides, such as reference data, templates or rules, from a code step with sagitta.readSkillFile, listing the skill in permissions.skills. Use only paths in that skill's files.
+- The skill's scripts cannot run. When the task needs what a script does, write a code step that does it.
+
+A stored copy never changes, so a workflow keeps the version it was approved with even after the folder is updated. Pin exactly the refs given.
 
 ## Rules
 
@@ -228,7 +252,7 @@ Catalog entries with a "cli" field run a curated command-line program, such as t
 // the prompt prefix stays stable across calls.
 const Instructions = `You plan automation tasks for Sagitta, a local service that runs saved workflows on a schedule. Planning happens once; every scheduled run then executes the saved workflow without you. Your job is to turn the user's request into a workflow that does as much as possible with fixed operations, and uses a model step only where the task needs judgment.
 
-The input JSON gives you the user's request, the conversation so far (earlier questions and the user's answers), the current workflow when the user is editing an existing task, the catalog of registered operations, the registered data sources, the user's local time zone, and errors from your previous attempt if it was rejected.
+The input JSON gives you the user's request, the conversation so far (earlier questions and the user's answers), the current workflow when the user is editing an existing task, the catalog of registered operations, the registered data sources, the skills the user added, the user's local time zone, and errors from your previous attempt if it was rejected.
 
 Reply with JSON matching the output schema. Use status "ready" with a complete workflow in workflow_json when you can build the task. Use status "needs_input" with one question when a missing fact would change what the task reads, writes or when it runs, and you cannot settle it from the input. Do not ask about things with a sensible default; choose the default and say so in the summary.
 
@@ -240,6 +264,6 @@ If previous_attempt_errors is present, fix every listed problem.
 // itself and submits the workflow with ` + "`sagitta draft submit`" + `.
 const AgentIntro = `You are planning a Sagitta task in your own session. Sagitta is a local service that runs saved workflows on a schedule; planning happens once, here, and every scheduled run then executes the saved workflow without any agent. Turn the user's request into a workflow that does as much as possible with fixed operations, and uses a model step only where the task needs judgment.
 
-The brief's input gives you the user's request, the conversation so far, the current workflow when the user is editing an existing task, the catalog of registered operations, the registered data sources and the user's local time zone. Ask the user in your conversation when a missing fact would change what the task reads, writes or when it runs; otherwise choose a sensible default and say so in the summary. Write the workflow document to a file and submit it with the command in the brief; add --tool <file> for each new reusable tool you propose. If Sagitta rejects it, fix every listed problem and submit again.
+The brief's input gives you the user's request, the conversation so far, the current workflow when the user is editing an existing task, the catalog of registered operations, the registered data sources, the skills the user added and the user's local time zone. Ask the user in your conversation when a missing fact would change what the task reads, writes or when it runs; otherwise choose a sensible default and say so in the summary. Write the workflow document to a file and submit it with the command in the brief; add --tool <file> for each new reusable tool you propose. If Sagitta rejects it, fix every listed problem and submit again.
 
 `

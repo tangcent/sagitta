@@ -14,7 +14,8 @@ import (
 // to w. The process must be started by Run; it is the sandboxed side.
 //
 // The code sees `input`, `console.log`, and a `sagitta` object with
-// fetch(url, {method, headers, body}), readFile(path) and op(name, input).
+// fetch(url, {method, headers, body}), readFile(path),
+// readSkillFile(skill, path) and op(name, input).
 // Each host call blocks until the service replies, and throws an Error if
 // the call was denied or failed. The interpreter itself has no file,
 // network, timer or module access.
@@ -59,6 +60,9 @@ func Worker(r io.Reader, w io.Writer) error {
 	})
 	_ = sg.Set("readFile", func(path string) goja.Value {
 		return hostCall("read_file", map[string]any{"path": path})
+	})
+	_ = sg.Set("readSkillFile", func(skill, path string) goja.Value {
+		return hostCall("read_skill_file", map[string]any{"skill": skill, "path": path})
 	})
 	_ = sg.Set("op", func(name string, input map[string]any) goja.Value {
 		return hostCall("op", map[string]any{"name": name, "input": input})
