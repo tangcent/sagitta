@@ -15,7 +15,8 @@ posts one comment listing whatever does not match.
 <type>/<slug>
 ```
 
-- `<type>` is one of the commit types below.
+- `<type>` is one of the commit types below. Branch names also accept `feature`
+  as an alias for `feat`.
 - `<slug>` is lowercase kebab-case, 2–5 words, describing the change. No dates,
   no issue numbers alone, no `wip`.
 - Always branch from `main`. One branch per PR; delete it after merge.
