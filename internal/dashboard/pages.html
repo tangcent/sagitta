@@ -162,6 +162,7 @@
 <article class="panel step">
   <div class="heading"><h3>{{.ID}}</h3><span class="status {{.Status}}">{{label .Status}}</span></div>
   <code class="muted">{{.Uses}}</code>
+  {{if .ModelUsed.Provider}}<span class="muted">Model <code>{{.ModelUsed.Provider}}/{{.ModelUsed.Model}}</code></span>{{end}}
   {{if .Error}}<p class="notice">{{.Error}}</p>{{end}}
   {{if .Logs}}<h4>Console output</h4><pre>{{range .Logs}}{{.}}{{"\n"}}{{end}}</pre>{{end}}
   {{if .Calls}}<details><summary>Host calls</summary><pre>{{json .Calls}}</pre></details>{{end}}
@@ -244,7 +245,7 @@
 {{if .Draft.NextAction.PlannerSetup}}
 <section class="panel">
   <h2>Set up a planner model</h2>
-  <p>Sagitta needs a planner provider to turn your request into a workflow. Run one of these commands in a terminal and follow the prompts.</p>
+  <p>Sagitta needs a planner provider to turn your request into a workflow. To discover available models and set up both roles, run <code>sagitta provider init --apply</code> in a terminal. You can also configure a planner directly.</p>
   <pre><code>sagitta provider add anthropic --planner</code></pre>
   <pre><code>sagitta provider add deepseek --planner</code></pre>
   <p>Your request is saved in this draft.</p>
@@ -309,6 +310,22 @@
 {{if .Skills}}<h2>Skills</h2><ul>{{range .Skills}}<li><code>{{.}}</code></li>{{end}}</ul>{{end}}
 {{if .Code}}<h2>Generated code</h2>{{range .Code}}<article class="panel step"><h3>{{.ID}}</h3><pre>{{.Source}}</pre><details><summary>Permissions</summary><pre>{{json .Permissions}}</pre></details></article>{{end}}{{end}}
 </details>
+{{end}}
+{{if ne .Draft.State "registered"}}
+{{with .Draft.Tools}}
+<section class="panel">
+  <h2>Proposed reusable tools</h2>
+  {{range .}}<article class="step">
+    <h3><code>{{.Review.Ref}}</code></h3>
+    {{if .Existing}}<p>Uses this published version.</p>{{else}}
+    <p>{{.Review.Description}} Registration publishes this version.</p>
+    {{if .Review.Effects}}<ul>{{range .Review.Effects}}<li>{{.}}</li>{{end}}</ul>{{end}}
+    <pre>{{.Review.Source}}</pre>
+    <details><summary>Permissions</summary><pre>{{json .Review.Permissions}}</pre></details>
+    {{end}}
+  </article>{{end}}
+</section>
+{{end}}
 {{end}}
 {{if eq .Draft.State "ready_for_review"}}
 {{with .Draft.ProviderGuidance}}

@@ -155,7 +155,7 @@ func (d *DeepSeek) Complete(ctx context.Context, req Request) (Response, error) 
 			return Response{Usage: usage}, err
 		}
 		if strings.TrimSpace(text) != "" {
-			return Response{Text: text, Usage: usage}, nil
+			return Response{Text: text, Usage: usage, Selection: Selection{Provider: d.name, Model: d.cfg.Model}}, nil
 		}
 		if attempt >= blankRetries {
 			return Response{Usage: usage}, errors.New("deepseek returned an empty reply")

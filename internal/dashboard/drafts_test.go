@@ -20,6 +20,7 @@ import (
 	"github.com/tangcent/sagitta/internal/ops"
 	"github.com/tangcent/sagitta/internal/planner"
 	"github.com/tangcent/sagitta/internal/store"
+	"github.com/tangcent/sagitta/internal/tools"
 	"github.com/tangcent/sagitta/internal/workflow"
 )
 
@@ -195,12 +196,31 @@ func TestDashboardNaturalLanguagePlanning(t *testing.T) {
 	}
 	defer st.Close()
 	def := workflow.Definition{Name: "planned-task", Trigger: workflow.Trigger{Type: "manual"}, Steps: []workflow.Step{
-		{ID: "log", Op: "result.log@1", Input: map[string]json.RawMessage{"value": json.RawMessage(`"planned"`)}},
+		{ID: "normalize", Op: "text.normalize_label"},
+		{ID: "log", Op: "result.log@1", Input: map[string]json.RawMessage{"value": json.RawMessage(`{"$ref":"normalize.label"}`)}},
 	}}
-	// The first plan asks a question, the second returns a workflow.
+	// The first plan asks a question, the second proposes a workflow and tool.
+	var ready map[string]any
+	err = json.Unmarshal([]byte(plannerReply("ready", "A manual task that records a result.", "", nil, &def)), &ready)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proposed, err := json.Marshal([]tools.Def{{
+		Name: "text.normalize_label", Description: "Normalize a label.",
+		Source:       "function main(input) { return {label: 'reviews'}; }",
+		OutputSchema: json.RawMessage(`{"type":"object","properties":{"label":{"type":"string"}}}`),
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ready["tools_json"] = string(proposed)
+	reply, err := json.Marshal(ready)
+	if err != nil {
+		t.Fatal(err)
+	}
 	planner := &model.Fake{Replies: []string{
 		plannerReply("needs_input", "", "Which label should the result use?", []string{"reviews"}, nil),
-		plannerReply("ready", "A manual task that records a result.", "", nil, &def),
+		string(reply),
 	}}
 	c := core.New(core.Config{Store: st, Ops: ops.Builtin(), Planner: planner, Provider: &model.Fake{}, Now: func() time.Time {
 		return time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
@@ -279,7 +299,19 @@ func TestDashboardNaturalLanguagePlanning(t *testing.T) {
 	if len(answered) < 2 || answered[len(answered)-1] != "reviews" {
 		t.Fatalf("the chosen option should be the answer: %q", answered)
 	}
-	get(location, http.StatusOK, "ready for review", "planned-task", "Register and approve", "Test workflow")
+	get(location, http.StatusOK, "ready for review", "planned-task", "Register and approve", "Test workflow",
+		"Proposed reusable tools", "text.normalize_label@1", "function main(input)", "Registration publishes this version.")
+	edited, err := json.Marshal(view.Definition)
+	if err != nil {
+		t.Fatal(err)
+	}
+	post(location+"/submit", url.Values{
+		"revision": {strconv.Itoa(view.Revision)}, "workflow": {string(edited)}, "summary": {"Edited the summary."},
+	}, http.StatusSeeOther)
+	view, err = c.GetDraft(draftID)
+	if err != nil || len(view.Tools) != 1 {
+		t.Fatalf("manual edit lost the proposed tool: %+v, %v", view.Tools, err)
+	}
 	post(location+"/answer", url.Values{"revision": {"1"}, "answer": {"stale"}}, http.StatusConflict, "changed since that revision")
 
 	registered := post(location+"/register", url.Values{"revision": {strconv.Itoa(view.Revision)}}, http.StatusSeeOther)

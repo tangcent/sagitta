@@ -10,6 +10,7 @@ import (
 
 	"github.com/tangcent/sagitta/internal/catalog"
 	"github.com/tangcent/sagitta/internal/coderun"
+	"github.com/tangcent/sagitta/internal/model"
 	"github.com/tangcent/sagitta/internal/ops"
 	"github.com/tangcent/sagitta/internal/planner"
 	"github.com/tangcent/sagitta/internal/runner"
@@ -223,20 +224,13 @@ func (c *Core) SubmitDraft(id string, revision int, def workflow.Definition, sum
 	if strings.TrimSpace(summary) == "" {
 		return DraftView{}, errf(CodeInvalid, "a summary is required: two or three plain sentences for the person approving the task")
 	}
-	ext, props, err := c.propose(proposed)
-	if err != nil {
-		return DraftView{}, err
-	}
-	norm, review, err := reviewWith(def, ext)
+	norm, review, props, err := c.reviewDraftProposal(def, proposed)
 	if err != nil {
 		return DraftView{}, err
 	}
 	now := c.now()
 	next := revision + 1
-	d.Body.Tools = nil
-	if len(props) > 0 {
-		d.Body.Tools, _ = json.Marshal(props)
-	}
+	d.Body.Tools = encodeDraftTools(props)
 	d.State, d.UpdatedAt, d.Body.Summary, d.Body.Error, d.Body.PlannedBy = store.DraftReadyForReview, now, summary, "", PlanByAgent
 	d.Body.Definition, _ = json.Marshal(norm)
 	d.Body.Review, _ = json.Marshal(review)
@@ -327,8 +321,11 @@ func (c *Core) planDraft(ctx context.Context, d store.Draft) (DraftView, error) 
 	next := expected + 1
 	setAction := func(a NextAction) { d.Body.NextAction, _ = json.Marshal(a) }
 
-	res, err := c.runPlanner(pctx, d)
+	res, review, proposed, err := c.runPlanner(pctx, d)
 	d.Body.Planner.Calls += res.Usage.Calls
+	if res.Usage.ModelUsed != (model.Selection{}) {
+		d.Body.Planner.ModelUsed = res.Usage.ModelUsed
+	}
 	d.Body.Planner.InputTokens += res.Usage.InputTokens
 	d.Body.Planner.OutputTokens += res.Usage.OutputTokens
 	if res.Usage.Calls > 0 && !res.Usage.UsageComplete {
@@ -350,12 +347,7 @@ func (c *Core) planDraft(ctx context.Context, d store.Draft) (DraftView, error) 
 		setAction(NextAction{Type: "choose", Message: res.Question, Options: res.Options, Call: answer})
 	default:
 		def := res.Definition
-		reg, err := c.registry()
-		if err != nil {
-			return DraftView{}, err
-		}
-		review := workflow.BuildReview(def, reg)
-		d.Body.Tools = nil
+		d.Body.Tools = encodeDraftTools(proposed)
 		d.State, d.Body.Summary = store.DraftReadyForReview, res.Summary
 		d.Body.Definition, _ = json.Marshal(def)
 		d.Body.Review, _ = json.Marshal(review)
@@ -381,21 +373,68 @@ func (c *Core) planDraft(ctx context.Context, d store.Draft) (DraftView, error) 
 	return viewDraft(d), nil
 }
 
-func (c *Core) runPlanner(ctx context.Context, d store.Draft) (planner.Result, error) {
+func encodeDraftTools(proposed []ToolProposal) json.RawMessage {
+	if len(proposed) == 0 {
+		return nil
+	}
+	raw, _ := json.Marshal(proposed)
+	return raw
+}
+
+// reviewDraftProposal gives both planners draft authority. The registry
+// extended with proposed tools is local to validation and review.
+func (c *Core) reviewDraftProposal(def workflow.Definition, proposed []tools.Def) (workflow.Definition, workflow.Review, []ToolProposal, error) {
+	reg, props, err := c.propose(proposed)
+	if err != nil {
+		return workflow.Definition{}, workflow.Review{}, nil, err
+	}
+	norm, review, err := reviewWith(def, reg)
+	if err != nil || len(props) == 0 {
+		return norm, review, props, err
+	}
+	// Keep only proposals the workflow or another used proposal depends on.
+	used := make(map[string]bool)
+	for _, ref := range review.Dependencies {
+		used[ref] = true
+	}
+	keep := make([]bool, len(props))
+	for i := len(props) - 1; i >= 0; i-- {
+		if used[props[i].Review.Ref] {
+			keep[i] = true
+			for _, ref := range props[i].Def.Permissions.Ops {
+				used[ref] = true
+			}
+		}
+	}
+	out := props[:0]
+	for i, prop := range props {
+		if keep[i] {
+			out = append(out, prop)
+		}
+	}
+	return norm, review, out, nil
+}
+
+func (c *Core) runPlanner(ctx context.Context, d store.Draft) (planner.Result, workflow.Review, []ToolProposal, error) {
 	prov, err := c.plannerProvider()
 	if err != nil {
-		return planner.Result{Usage: planner.Usage{UsageComplete: true}}, err
+		return planner.Result{Usage: planner.Usage{UsageComplete: true}}, workflow.Review{}, nil, err
 	}
 	in, err := c.plannerInput(d)
 	if err != nil {
-		return planner.Result{}, err
+		return planner.Result{}, workflow.Review{}, nil, err
 	}
-	reg, err := c.registry()
-	if err != nil {
-		return planner.Result{}, err
-	}
-	p := &planner.Planner{Provider: prov, Catalog: reg}
-	return p.Plan(ctx, in)
+	var review workflow.Review
+	var proposed []ToolProposal
+	p := &planner.Planner{Provider: prov, ValidateProposal: func(def workflow.Definition, defs []tools.Def) (workflow.Definition, error) {
+		norm, checkedReview, checkedTools, err := c.reviewDraftProposal(def, defs)
+		if err == nil {
+			review, proposed = checkedReview, checkedTools
+		}
+		return norm, err
+	}}
+	result, err := p.Plan(ctx, in)
+	return result, review, proposed, err
 }
 
 func (c *Core) plannerInput(d store.Draft) (planner.Input, error) {
@@ -411,27 +450,32 @@ func (c *Core) plannerInput(d store.Draft) (planner.Input, error) {
 	if err != nil {
 		return planner.Input{}, err
 	}
-	in := planner.Input{Request: d.Body.Request, Catalog: reg.List(), Sources: sources, Skills: sk, TimeZone: c.cfg.TimeZone, Now: c.now()}
+	in := planner.Input{Request: d.Body.Request, Catalog: planningOperations(reg), Sources: sources, Skills: sk, TimeZone: c.cfg.TimeZone, Now: c.now()}
 	if in.TimeZone == "" {
 		in.TimeZone = "UTC"
 	}
 	for _, t := range d.Body.Conversation[1:] {
 		in.Conversation = append(in.Conversation, planner.Turn{Role: t.Role, Text: t.Text})
 	}
-	if d.TaskID != "" {
+	if len(d.Body.Definition) > 0 {
+		// Continue from the last reviewed draft, including draft-only tools
+		// that the revised workflow still needs.
+		var prev workflow.Definition
+		if err := json.Unmarshal(d.Body.Definition, &prev); err != nil {
+			return planner.Input{}, err
+		}
+		in.CurrentWorkflow = &prev
+		stored, err := readDraftToolProposals(d)
+		if err != nil {
+			return planner.Input{}, err
+		}
+		in.CurrentTools = toolDefinitions(stored)
+	} else if d.TaskID != "" {
 		v, err := c.cfg.Store.GetVersion(d.TaskID, d.Body.BaseVersion)
 		if err != nil {
 			return planner.Input{}, err
 		}
 		in.CurrentWorkflow = &v.Definition
-	}
-	if len(d.Body.Definition) > 0 && d.TaskID == "" {
-		// A revision of a draft that was ready: show the planner its last
-		// proposal so it changes only what the answer asks for.
-		var prev workflow.Definition
-		if json.Unmarshal(d.Body.Definition, &prev) == nil {
-			in.CurrentWorkflow = &prev
-		}
 	}
 	return in, nil
 }
@@ -623,9 +667,7 @@ func draftTestWriteSteps(def workflow.Definition, reg *ops.Registry) []string {
 		}
 		name, version := workflow.SplitOp(ref)
 		spec, ok := reg.Lookup(name, version)
-		// MCP servers run unsandboxed. A read-only tool annotation is a
-		// claim by the server and cannot constrain what its process does.
-		if !ok || spec.MCP != nil {
+		if !ok {
 			return true
 		}
 		if spec.Tool != nil {
@@ -637,7 +679,7 @@ func draftTestWriteSteps(def workflow.Definition, reg *ops.Registry) []string {
 		if spec.Ref() == "result.log@1" {
 			return false
 		}
-		switch spec.Effect {
+		switch spec.ExecutionEffect() {
 		case workflow.EffectNone, workflow.EffectRead, workflow.EffectState:
 			return false
 		default:
@@ -660,20 +702,31 @@ func draftTestWriteSteps(def workflow.Definition, reg *ops.Registry) []string {
 	return steps
 }
 
+func toolDefinitions(proposals []ToolProposal) []tools.Def {
+	defs := make([]tools.Def, len(proposals))
+	for i, p := range proposals {
+		defs[i] = p.Def
+	}
+	return defs
+}
+
+func readDraftToolProposals(d store.Draft) ([]ToolProposal, error) {
+	var stored []ToolProposal
+	if len(d.Body.Tools) == 0 {
+		return nil, nil
+	}
+	err := json.Unmarshal(d.Body.Tools, &stored)
+	return stored, err
+}
+
 // draftTools re-checks a draft's proposed tools against the current
 // catalog and returns the catalog extended with them.
 func (c *Core) draftTools(d store.Draft) (*ops.Registry, []ToolProposal, error) {
-	var stored []ToolProposal
-	if len(d.Body.Tools) > 0 {
-		if err := json.Unmarshal(d.Body.Tools, &stored); err != nil {
-			return nil, nil, err
-		}
+	stored, err := readDraftToolProposals(d)
+	if err != nil {
+		return nil, nil, err
 	}
-	defs := make([]tools.Def, len(stored))
-	for i, p := range stored {
-		defs[i] = p.Def
-	}
-	ext, props, err := c.propose(defs)
+	ext, props, err := c.propose(toolDefinitions(stored))
 	if err != nil {
 		return nil, nil, err
 	}

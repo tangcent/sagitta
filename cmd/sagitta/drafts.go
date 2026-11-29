@@ -342,6 +342,9 @@ func printDraft(w io.Writer, d core.DraftView) {
 			pl = fmt.Sprintf("%d in / %d out tokens", d.Planner.InputTokens, d.Planner.OutputTokens)
 		}
 		fmt.Fprintf(w, "  planner: %d calls, %s\n", d.Planner.Calls, pl)
+		if used := d.Planner.ModelUsed; used.Provider != "" {
+			fmt.Fprintf(w, "  planner model: %s/%s\n", used.Provider, used.Model)
+		}
 	}
 	if d.ExpiresAt != nil {
 		fmt.Fprintf(w, "  expires: %s if untouched\n", d.ExpiresAt.Local().Format(time.DateTime))
@@ -364,6 +367,9 @@ func printTestResult(w io.Writer, r runner.Result) {
 			extra = "  error: " + s.Error
 		}
 		fmt.Fprintf(w, "    %d. %-14s %-24s %s%s\n", s.Index+1, s.ID, s.Uses, s.Status, extra)
+		if used := s.ModelUsed; used.Provider != "" {
+			fmt.Fprintf(w, "      model: %s/%s\n", used.Provider, used.Model)
+		}
 		printCodeActivity(w, s.Calls, s.Logs)
 	}
 	for _, o := range r.Outputs {
@@ -374,13 +380,19 @@ func printTestResult(w io.Writer, r runner.Result) {
 
 func providerCmd(g globals, args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: sagitta provider add|set|list|remove|discover|check|use-codex")
+		return errors.New("usage: sagitta provider add|set|list|remove|discover|inventory|routes|init|check|use-codex")
 	}
 	switch args[0] {
 	case "add":
 		return providerAddCmd(g, args[1:])
 	case "discover":
 		return providerDiscoverCmd(g, args[1:])
+	case "inventory":
+		return providerInventoryCmd(g, args[1:])
+	case "routes":
+		return providerRoutesCmd(g, args[1:])
+	case "init":
+		return providerInitCmd(g, args[1:])
 	case "check":
 		return providerCheckCmd(g, args[1:])
 	case "use-codex":

@@ -65,7 +65,10 @@ Usage:
                        [--key TOKEN] [--key-ref env:NAME|keychain:SERVICE] [--base-url URL]
                        [--planner] [--runtime] [--cli-path PATH]
   sagitta provider list|remove <name>
-  sagitta provider discover                       check local agent sign-in from the service
+  sagitta provider discover                      check local agent sign-in from the service
+  sagitta provider inventory                     query available models for each account
+  sagitta provider routes [--file routes.json]     inspect or set planner and runtime model order
+  sagitta provider init [--apply]                 discover models and propose or save both routes
   sagitta provider check [name]                   check runtime provider setup and see any available offer
   sagitta source add <name> --fixture file.json [--description "..."]
   sagitta source list|remove <name>
@@ -894,6 +897,9 @@ func printRun(w io.Writer, r store.Run) {
 				dur = s.FinishedAt.Sub(s.StartedAt).Round(time.Millisecond).String()
 			}
 			fmt.Fprintf(w, "    %d. %-14s %-24s %-10s %s%s\n", s.Index+1, s.ID, s.Uses, s.Status, dur, extra)
+			if used := s.ModelUsed; used.Provider != "" {
+				fmt.Fprintf(w, "      model: %s/%s\n", used.Provider, used.Model)
+			}
 			printCodeActivity(w, s.Calls, s.Logs)
 		}
 	}

@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"time"
+
+	"github.com/tangcent/sagitta/internal/model"
 )
 
 // Draft states.
@@ -64,10 +66,11 @@ type Turn struct {
 
 // PlannerUsage totals the planner's model calls for a draft.
 type PlannerUsage struct {
-	Calls         int   `json:"calls"`
-	InputTokens   int64 `json:"input_tokens"`
-	OutputTokens  int64 `json:"output_tokens"`
-	UsageComplete bool  `json:"usage_complete"`
+	Calls         int             `json:"calls"`
+	InputTokens   int64           `json:"input_tokens"`
+	OutputTokens  int64           `json:"output_tokens"`
+	UsageComplete bool            `json:"usage_complete"`
+	ModelUsed     model.Selection `json:"model_used,omitzero"`
 }
 
 // InsertDraft stores a new draft.

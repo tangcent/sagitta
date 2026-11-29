@@ -48,6 +48,31 @@ func (c *Core) registry() (*ops.Registry, error) {
 	return c.reg, nil
 }
 
+// planningOperations is the discovery view. Launch details belong in
+// human review, and revoked MCP capabilities stay visible only to the
+// registry so approved workflows can report why they can no longer run.
+func planningOperations(reg *ops.Registry) []workflow.OpSpec {
+	specs := reg.List()
+	out := make([]workflow.OpSpec, 0, len(specs))
+	for _, spec := range specs {
+		if spec.MCP != nil {
+			if spec.MCP.Removed {
+				continue
+			}
+			mcp := *spec.MCP
+			mcp.Command = ""
+			spec.MCP = &mcp
+		}
+		if spec.CLI != nil {
+			cli := *spec.CLI
+			cli.Command = ""
+			spec.CLI = &cli
+		}
+		out = append(out, spec)
+	}
+	return out
+}
+
 func (c *Core) invalidateRegistry() {
 	c.tmu.Lock()
 	c.reg = nil
@@ -144,6 +169,14 @@ func (c *Core) propose(defs []tools.Def) (*ops.Registry, []ToolProposal, error) 
 			continue
 		}
 		seen[d.Name] = true
+		// A published version was approved under the rules of its time.
+		// Resubmitting it unchanged reuses that version without re-checking
+		// it, so stricter effect rules do not block edits to drafts that use it.
+		if spec, ok := ext.Lookup(d.Name, ""); ok && spec.Tool != nil && spec.Tool.ContentHash == tools.Hash(d) {
+			v, _ := strconv.Atoi(spec.Version)
+			out = append(out, ToolProposal{Def: d, Version: v, Existing: true, Review: tools.BuildReview(d, v, ext)})
+			continue
+		}
 		norm, err := tools.Validate(d, ext, c.cfg.Ops.Has)
 		if err != nil {
 			var ve *workflow.ValidationError

@@ -114,10 +114,13 @@ func renderProviders(w io.Writer, ps core.ProviderSettings) {
 		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", p.Name, p.Type, modelName, eff, ref, strings.Join(roles, ", "))
 	}
 	tw.Flush()
+	if len(ps.Routes.Planner) > 0 || len(ps.Routes.Runtime) > 0 {
+		printProviderRoutes(w, ps.Routes)
+	}
 }
 
 // suggestRoles keeps valid current choices and fills empty roles from the
-// configured providers. Codex can only serve as runtime.
+// configured providers. Explicit routes handle Codex planning.
 func suggestRoles(ps core.ProviderSettings) (planner, runtime string) {
 	for _, p := range ps.Providers {
 		if p.Name == ps.Runtime {
@@ -156,6 +159,12 @@ func confirmProviderRoles(g globals, c *client.Client, p *cliPrompter) error {
 		return nil
 	}
 	planner, runtime := suggestRoles(ps)
+	if len(ps.Routes.Planner) > 0 {
+		planner = ps.Planner
+	}
+	if len(ps.Routes.Runtime) > 0 {
+		runtime = ps.Runtime
+	}
 	if planner == ps.Planner && runtime == ps.Runtime {
 		return nil
 	}

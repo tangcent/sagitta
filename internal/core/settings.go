@@ -42,6 +42,7 @@ type ProviderSettings struct {
 	Providers []ProviderConfig `json:"providers"`
 	Planner   string           `json:"planner,omitempty"`
 	Runtime   string           `json:"runtime,omitempty"`
+	Routes    ProviderRoutes   `json:"routes,omitzero"`
 }
 
 var namePattern = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,31}$`)
@@ -226,11 +227,17 @@ func (c *Core) setProvider(p ProviderConfig, asPlanner, asRuntime bool) (Provide
 		}
 	}
 	if p.Type == "codex" && (asPlanner || ps.Planner == p.Name) {
-		return ProviderSettings{}, errf(CodeInvalid, "codex supports scheduled model steps only; use a different provider for service planning")
+		return ProviderSettings{}, errf(CodeInvalid, "use an explicit planner route to select a Codex model")
 	}
 	replaced := false
 	for i := range ps.Providers {
 		if ps.Providers[i].Name == p.Name {
+			// Route targets name model IDs of the old type; they would be
+			// sent to the wrong API after a type change.
+			if ps.Providers[i].Type != p.Type {
+				ps.Routes.Planner = removeRouteProvider(ps.Routes.Planner, p.Name)
+				ps.Routes.Runtime = removeRouteProvider(ps.Routes.Runtime, p.Name)
+			}
 			ps.Providers[i], replaced = p, true
 		}
 	}
@@ -239,9 +246,13 @@ func (c *Core) setProvider(p ProviderConfig, asPlanner, asRuntime bool) (Provide
 	}
 	if asPlanner {
 		ps.Planner = p.Name
+		ps.Routes.Planner = nil
 	}
 	if asRuntime || ps.Runtime == "" {
 		ps.Runtime = p.Name
+	}
+	if asRuntime {
+		ps.Routes.Runtime = nil
 	}
 	if p.Token != "" {
 		tokens[p.Name] = p.Token
@@ -284,6 +295,8 @@ func (c *Core) RemoveProvider(name string) (ProviderSettings, error) {
 		return ps, errf(CodeNotFound, "provider %q not found", name)
 	}
 	ps.Providers = kept
+	ps.Routes.Planner = removeRouteProvider(ps.Routes.Planner, name)
+	ps.Routes.Runtime = removeRouteProvider(ps.Routes.Runtime, name)
 	if ps.Planner == name {
 		ps.Planner = ""
 	}
@@ -312,7 +325,7 @@ func (c *Core) RemoveProvider(name string) (ProviderSettings, error) {
 
 // SetProviderRoles updates the planner and runtime defaults together. Empty
 // names clear a role. Both names must refer to configured providers, and a
-// codex provider can only serve as runtime.
+// Codex can be selected for planning through an explicit route.
 func (c *Core) SetProviderRoles(planner, runtime string) (ProviderSettings, error) {
 	c.providerSettingsMu.Lock()
 	defer c.providerSettingsMu.Unlock()
@@ -330,13 +343,20 @@ func (c *Core) SetProviderRoles(planner, runtime string) (ProviderSettings, erro
 			return ps, errf(CodeNotFound, "provider %q not found", planner)
 		}
 		if p.Type == "codex" {
-			return ps, errf(CodeInvalid, "codex supports scheduled model steps only; use a different provider for service planning")
+			return ps, errf(CodeInvalid, "use an explicit planner route to select a Codex model")
 		}
 	}
 	if runtime != "" {
 		if _, ok := byName[runtime]; !ok {
 			return ps, errf(CodeNotFound, "provider %q not found", runtime)
 		}
+	}
+	// The CLI also sends this request after adding an unrelated account.
+	if ps.Planner != planner {
+		ps.Routes.Planner = nil
+	}
+	if ps.Runtime != runtime {
+		ps.Routes.Runtime = nil
 	}
 	ps.Planner, ps.Runtime = planner, runtime
 	clearInlineCredentials(&ps)
@@ -359,8 +379,18 @@ func splitRef(ref string) (string, string, error) {
 }
 
 type builtProvider struct {
-	cfg ProviderConfig
-	p   model.Provider
+	cfg    ProviderConfig
+	models map[string]model.Provider
+}
+
+// caches reports whether p is one of the cached clients.
+func (b builtProvider) caches(p model.Provider) bool {
+	for _, cached := range b.models {
+		if cached == p {
+			return true
+		}
+	}
+	return false
 }
 
 // provider builds (or reuses) the configured provider called name.
@@ -372,45 +402,66 @@ func (c *Core) provider(name string) (model.Provider, error) {
 	if err != nil {
 		return nil, err
 	}
+	pc := selectedProvider(ps, name)
+	if pc.Name == "" {
+		return nil, fmt.Errorf("model provider %q is not configured", name)
+	}
+	return c.providerModel(pc, "")
+}
+
+func (c *Core) providerModel(pc ProviderConfig, modelID string) (model.Provider, error) {
+	if pc.Name == "" {
+		return nil, fmt.Errorf("model provider is not configured")
+	}
+	if p, ok := c.cfg.Providers[pc.Name]; ok {
+		return p, nil
+	}
+	if modelID == "" {
+		modelID = pc.Model
+	}
 	tokens, err := c.providerTokens()
 	if err != nil {
 		return nil, err
 	}
-	for _, pc := range ps.Providers {
-		if pc.Name != name {
-			continue
-		}
-		c.pmu.Lock()
-		defer c.pmu.Unlock()
-		if b, ok := c.built[name]; ok && b.cfg == pc {
-			return b.p, nil
-		}
-		var p model.Provider
-		var err error
-		switch pc.Type {
-		case "codex":
-			p = model.NewCodex(pc.Name, pc.CLIPath, pc.Model, c.cfg.CLIDirs)
-		case "deepseek":
-			p, err = model.NewDeepSeek(pc.Name, model.DeepSeekConfig{Model: pc.Model, Effort: pc.Effort, APIKeyRef: pc.APIKeyRef, APIKey: tokens[pc.Name], BaseURL: pc.BaseURL})
-		default:
-			p, err = model.NewAnthropic(pc.Name, model.AnthropicConfig{Model: pc.Model, Effort: pc.Effort, APIKeyRef: pc.APIKeyRef, APIKey: tokens[pc.Name], BaseURL: pc.BaseURL})
-		}
-		if err != nil {
-			if errors.Is(err, model.ErrCredentials) {
-				c.rememberCredentialFailure(pc, err)
-			}
-			return nil, err
-		}
-		if pc.Type != "codex" {
-			p = observedProvider{Provider: p, core: c, config: pc}
-		}
-		if c.built == nil {
-			c.built = map[string]builtProvider{}
-		}
-		c.built[name] = builtProvider{pc, p}
+	c.pmu.Lock()
+	defer c.pmu.Unlock()
+	// Cache one client per account and model, so route targets that use a
+	// non-default model do not rebuild a client and resolve secrets per call.
+	b, ok := c.built[pc.Name]
+	if !ok || b.cfg != pc {
+		b = builtProvider{cfg: pc, models: map[string]model.Provider{}}
+	}
+	if p, ok := b.models[modelID]; ok {
 		return p, nil
 	}
-	return nil, fmt.Errorf("model provider %q is not configured", name)
+	token := tokens[pc.Name]
+	p, err := c.buildProvider(pc, modelID, token)
+	if err != nil {
+		if errors.Is(err, model.ErrCredentials) {
+			c.rememberCredentialFailure(pc, err)
+		}
+		return nil, err
+	}
+	if pc.Type != "codex" {
+		p = observedProvider{Provider: p, core: c, config: pc}
+	}
+	b.models[modelID] = p
+	if c.built == nil {
+		c.built = map[string]builtProvider{}
+	}
+	c.built[pc.Name] = b
+	return p, nil
+}
+
+func (c *Core) buildProvider(pc ProviderConfig, modelID, token string) (model.Provider, error) {
+	switch pc.Type {
+	case "codex":
+		return model.NewCodex(pc.Name, pc.CLIPath, modelID, c.cfg.CLIDirs), nil
+	case "deepseek":
+		return model.NewDeepSeek(pc.Name, model.DeepSeekConfig{Model: modelID, Effort: pc.Effort, APIKeyRef: pc.APIKeyRef, APIKey: token, BaseURL: pc.BaseURL})
+	default:
+		return model.NewAnthropic(pc.Name, model.AnthropicConfig{Model: modelID, Effort: pc.Effort, APIKeyRef: pc.APIKeyRef, APIKey: token, BaseURL: pc.BaseURL})
+	}
 }
 
 func (c *Core) runtimeRouter() model.Provider {
@@ -422,6 +473,9 @@ func (c *Core) runtimeRouter() model.Provider {
 			ps, err := c.Providers()
 			if err != nil {
 				return nil, err
+			}
+			if len(ps.Routes.Runtime) > 0 {
+				return c.orderedProvider(ps, ps.Routes.Runtime), nil
 			}
 			if ps.Runtime == "" {
 				return nil, errors.New("no model provider is configured; run `sagitta provider discover` and `sagitta provider add`")
@@ -437,7 +491,7 @@ func (c *Core) plannerConfigured() (bool, error) {
 		return true, nil
 	}
 	ps, err := c.Providers()
-	return ps.Planner != "", err
+	return ps.Planner != "" || len(ps.Routes.Planner) > 0, err
 }
 
 const plannerNotConfigured = "no planner model provider is configured; add one with `sagitta provider add <type> --planner`"
@@ -449,6 +503,9 @@ func (c *Core) plannerProvider() (model.Provider, error) {
 	ps, err := c.Providers()
 	if err != nil {
 		return nil, err
+	}
+	if len(ps.Routes.Planner) > 0 {
+		return c.orderedProvider(ps, ps.Routes.Planner), nil
 	}
 	if ps.Planner == "" {
 		return nil, errf(CodeInvalid, "%s", plannerNotConfigured)

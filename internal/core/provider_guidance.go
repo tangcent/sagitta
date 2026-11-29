@@ -78,6 +78,20 @@ func (c *Core) ModelProviderGuidance(ctx context.Context, name string, passive b
 		if c.cfg.Provider != nil {
 			return ProviderGuidance{}, nil
 		}
+		if len(ps.Routes.Runtime) > 0 {
+			var first ProviderGuidance
+			for i, target := range ps.Routes.Runtime {
+				p := selectedProvider(ps, target.Provider)
+				issue := c.providerIssue(ctx, target.Provider, p)
+				if issue == "" {
+					return ProviderGuidance{}, nil
+				}
+				if i == 0 {
+					first = ProviderGuidance{Runtime: target.Provider, Message: issue}
+				}
+			}
+			return c.passiveProviderGuidance(first, passive), nil
+		}
 		name = ps.Runtime
 	}
 	if c.cfg.Providers[name] != nil {
@@ -91,15 +105,19 @@ func (c *Core) ModelProviderGuidance(ctx context.Context, name string, passive b
 			result.Revision = providerRevision(p)
 		}
 	}
+	return c.passiveProviderGuidance(result, passive), nil
+}
+
+func (c *Core) passiveProviderGuidance(result ProviderGuidance, passive bool) ProviderGuidance {
 	if passive {
 		c.pmu.Lock()
 		defer c.pmu.Unlock()
 		if result == c.providerUI.lastHint {
-			return ProviderGuidance{}, nil
+			return ProviderGuidance{}
 		}
 		c.providerUI.lastHint = result
 	}
-	return result, nil
+	return result
 }
 
 // DraftProviderGuidance checks each runtime provider used by a draft in review.
@@ -221,9 +239,10 @@ func (p observedProvider) Complete(ctx context.Context, req model.Request) (mode
 	defer p.core.pmu.Unlock()
 	switch {
 	case errors.Is(err, model.ErrCredentials):
-		if b, ok := p.core.built[p.config.Name]; ok && b.p == p {
+		if b, ok := p.core.built[p.config.Name]; ok && b.cfg == p.config && b.caches(p) {
 			p.core.rememberCredentialFailure(p.config, err)
-			// Re-resolve the key on the next call after the user rotates it.
+			// Re-resolve the key for every model of this account on the next
+			// call after the user rotates it.
 			delete(p.core.built, p.config.Name)
 		}
 	case err == nil:

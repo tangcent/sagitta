@@ -39,7 +39,7 @@ The CLI and the background service form the base layer. The install script and t
 
 ## Web dashboard
 
-The web dashboard shows registered tasks, approved versions, and run history. It can pause or resume a schedule, run the currently approved workflow on demand, and request cancellation of an active run through the same core operations as the CLI. Workflow creation and edits use the CLI or agent review and approval flow.
+The web dashboard shows registered tasks, approved versions, and run history. It can pause or resume a schedule, run the currently approved workflow on demand, and request cancellation of an active run through the same core operations as the CLI. The dashboard can also create and edit drafts through the same review and approval flow as the CLI.
 
 The background service serves the dashboard itself, so there is no separate server to start or keep running. It is off until installed. After that, it is available at a fixed loopback address whenever the service runs.
 
@@ -59,11 +59,105 @@ An agent can run the same commands, but asks the user before turning the dashboa
 - Requires the dashboard's exact `Host` on every request and a matching `Origin` on action requests. State-changing actions use authenticated, same-origin POST requests.
 - The design calls for listing and signing out individual browsers in settings.
 
+## Model routing, planning, and execution
+
+Sagitta uses models at three points. Each point produces a result that Core can
+validate and hand to the next stage.
+
+| Role | When it runs | Input | Output |
+| --- | --- | --- | --- |
+| Model routing planner agent | Provider initialization or reconfiguration | Account model inventory and the needs of each role | Ordered provider and model pairs for workflow planning and runtime, with reasons |
+| Workflow planner agent | A user creates or changes a task | User request, available tools, sources, and the existing workflow on edits | A question or a draft workflow and any reusable tool proposals for review |
+| Runtime agent | An approved workflow reaches a model step | Step instructions, resolved inputs, and an output schema | A structured result for later steps |
+
+```mermaid
+flowchart TD
+    Catalog["Account model discovery"] --> Routing["Model routing planner agent"]
+    Routing --> Settings["Saved planner and runtime routes"]
+    Settings -->|Planner route| Planner["Workflow planner agent"]
+    Request["User request"] --> Planner
+    Planner --> Draft["Validated draft workflow"]
+    Draft --> Approval["Review, test, and approve"]
+    Approval --> Runner["Workflow runner"]
+    Trigger["Task trigger"] --> Runner
+    Runner -->|Fixed operation or code step| Program["Deterministic collection, filtering, or action"]
+    Program -->|Step output| Runner
+    Runner -->|Reached model step with resolved inputs| Runtime["Runtime agent"]
+    Settings -->|Runtime route| Runtime
+    Runtime -->|Validated result| Runner
+    Runner --> History["Run history and task state"]
+```
+
+Core owns the model inventory, saved routes, workflow validation and approvals,
+scheduling, permissions, tool calls, and run state. The agents provide model
+judgment at the points shown above. The workflow runner can complete a run with
+zero model calls if the approved workflow only uses deterministic steps or
+skips its model steps.
+
+### Current routing and handoffs
+
+- **Initialize the routes.** `sagitta provider inventory` lists the accounts and
+  models the service can discover. `sagitta provider init` chooses a model from
+  that inventory using a fixed preference and asks it for two ordered lists.
+  The routing planner receives candidate metadata, including account names and
+  model IDs. Credentials and task content stay with Core. Core verifies that the
+  proposed pairs are in the inventory and that each list covers the eligible
+  provider types. `sagitta provider init --apply` saves both lists together.
+- **Plan a workflow.** The service-side planner uses the planner route. An
+  external agent using the skill or MCP can also prepare a draft from the same
+  planning brief. Both paths use the same validation for workflows and reusable tool proposals.
+  Core keeps proposed tools in the draft until the user approves registration.
+- **Run a model step.** The runtime agent is currently a bounded model call
+  inside the workflow runner. A step can name a provider account or use the
+  service's default runtime route. Explicit routes can cross provider types
+  and run in order until a provider responds. Retryable provider failures,
+  such as rate limits or an unavailable service, advance to the next target.
+  Cancellation and request rejection stop the call. The runner validates the
+  response against the step's schema before handing it to later steps.
+- **Inspect the result.** The saved routes are service settings. An approved
+  workflow records its steps and any provider it explicitly names. With an
+  explicit route, draft and run history can show which provider and model
+  answered. The routing planner is called during initialization. Scheduled runs
+  use the saved order.
+
+### Planned task-aware routing and runtime subagents
+
+1. **Give routing decisions better evidence.** Describe the requirements of
+   workflow planning, routine runtime steps, and complex runtime judgments
+   separately. Start with models available to the account. Enrich their
+   profiles with capabilities, pricing or allowance by access method, and
+   lifecycle information from official sources. Record each source and when it
+   was checked. A bounded official-source lookup can fill gaps for new models
+   or stale entries using public model IDs. Sagitta fixtures can measure
+   workflow correctness, first-pass schema validity, task accuracy, and
+   latency. Missing evidence remains visible in the ranking reasons.
+2. **Choose a route per model step.** The workflow planner declares the
+   capability a step needs, and the runner resolves that requirement against
+   saved model orders. For example, a PR review workflow can use one model to
+   extract filenames and a stronger one to judge whether a comment requests a
+   blocking change. Provider failover follows the step's current order.
+   Quality escalation can move to a stronger model when the workflow permits
+   it and there is a checkable signal, such as missing supporting evidence.
+   Schema validation establishes that a response has the required shape.
+   Task-specific checks establish whether it meets the step's requirements.
+3. **Expand declared subagent work at runtime.** An approved workflow can
+   declare an input-driven split, such as analyzing review comments separately
+   by module, and how to combine the results. The runner starts the required
+   number of child tasks within the declared fan-out, time, and cost limits.
+   Each child gets its assigned inputs, declared permissions, and an output
+   schema. The runner owns tool authorization and validates child results
+   before aggregation. An initial implementation can use read-only child
+   tasks and record the selected model and outcome for each child. General
+   runtime delegation remains a separate design decision.
+
+See [the implementation plan](implementation-plan.md#provider-initialization-and-agent-roles)
+for the provider setup milestones.
+
 ## Compile a task
 
 The planner turns a natural-language request into a trigger, inputs to collect, decisions to make, and actions to take. It checks the tool registry for the required capabilities. When a capability is missing, the core can discover candidates and return a request to install, configure, or authorize one. See [Task creation and user interaction](task-creation.md).
 
-The planner uses existing tools where they cover the requirements and generates executable code to fill gaps. Code specific to one task stays in that workflow. It captures the relevant parts of skills as workflow rules, scripts, or instructions for a particular model step. A skill dependency can also reference companion scripts or resources needed by the runner.
+The planner uses existing tools where they cover the requirements and generates executable code to fill gaps. Code specific to one task stays in that workflow. It captures the relevant parts of skills as workflow rules, scripts, or instructions for a particular model step. A code step can read pinned companion text resources from a skill through the runner.
 
 During planning, Sagitta can identify a part of the generated code with a clear purpose and likely use in other workflows. It can extract that code, define its inputs, outputs, and dependencies, and propose it as a reusable tool. Once the user approves it, the current workflow and future workflows can call it. See [Task management and tool catalog](task-management.md#reusable-tools).
 
@@ -71,9 +165,56 @@ A saved workflow is versioned. Each version describes:
 
 - Its trigger and schedule, including a time zone where applicable, and its policies for missed triggers and overlapping runs.
 - Its steps, data flow, conditions, and tool dependencies, with the version of each reusable tool it calls.
-- Each model step's input, output schema, and provider selection or routing rule.
+- Each model step's instructions, input, output schema, and optional provider account. The service supplies its default runtime route when the step leaves the provider unspecified.
 - The permissions its code needs: network hosts, file paths, and integrations whose credentials it uses.
 - Actions that can write data or send notifications, and the authorizations those actions require.
+
+## Agent capabilities and the Core catalog
+
+Core combines built-in operations, registered integrations, and reusable
+tools into the operation catalog. Skills are versioned resources exposed
+separately in the planning brief. A skill provides instructions or reference
+material. An MCP server provides callable operations with schemas and
+effects. Installing either makes it available for discovery according to the
+role. A workflow's reviewed dependencies and step permissions govern what it
+can execute.
+
+| Role | What the agent sees | What it can call or change |
+| --- | --- | --- |
+| Model routing planner agent | Candidate provider and model metadata, plus built-in guidance about each role's needs. | Today Core discovers the inventory and supplies it as input to a structured model call. A planned lookup can provide model profiles, fixture results, and official-source evidence keyed by public model ID. Core validates and saves the proposal. |
+| Workflow planner agent | Operation names and versions, schemas, effects, sources, relevant skill resources, and the current workflow on edits. Registered MCP operations appear as candidates. | The service-side planner returns a question or a workflow and optional reusable tool proposals. An external planning client can use Sagitta's CLI or MCP to read the brief, submit or validate a draft, and request a trial through Core. A draft can reference an operation or ask the user to set up a missing dependency. |
+| Runtime agent | The current model step's instructions, resolved inputs, and output schema. | The current model step returns a structured result. The runner invokes registered tools and MCP operations through workflow steps or declared code permissions. A planned runtime subagent can receive a small tool set and pinned skill resources specific to its approved child task. |
+
+### Discover, propose, and execute
+
+1. **Discover.** The catalog returns descriptors that help a caller decide
+   whether a capability fits. An operation descriptor includes its version,
+   input and output fields, and effects. MCP launch commands are shown in human
+   review and omitted from the planning brief. Revoked MCP operations are
+   excluded from discovery. A role can discover a capability
+   before its setup prerequisites have been met. Core checks those
+   prerequisites when a workflow proposes using it.
+2. **Propose in a draft.** The Planner can reference a versioned operation or
+   skill and declare the permissions it needs. Core validates references and
+   makes dependencies, permissions, and write effects visible in review.
+   An unpublished tool is available only to that draft and its trial.
+   Draft trials have their own checks. A trial that can write outside Sagitta
+   requires an explicit opt-in for the reviewed revision. An MCP server runs
+   outside the code sandbox, so Sagitta accounts for a possible write even
+   when the server marks the tool read-only.
+3. **Execute.** The runner loads the approved workflow version and resolves
+   its dependencies. It invokes an operation named by the step, or checks
+   a code step's declared permissions before invoking an operation on its
+   behalf. Core looks up credentials for the integration. Model steps receive
+   the inputs resolved for that step. Future subagents will inherit this
+   boundary from their child task declarations, with tool calls mediated by
+   the runner.
+
+For example, the Planner can discover a write-capable MCP operation and
+propose it in a draft. The review shows the write. After approval, the
+runner can invoke it in the step that declares it. A separate read-only
+subagent would have access only to the review comments and files declared
+for its own child task.
 
 ## Trust and authorization
 
@@ -85,7 +226,27 @@ Generated code runs without anyone watching, so what it may do is fixed at revie
 
 ## Run a task
 
-The background service starts the saved workflow when its trigger fires. The runner loads the approved version's dependencies and executes the steps in order according to their conditions. Code can collect inputs, compare state, branch, and take action. Workflows can contain zero, one, or multiple model steps.
+The runtime entry point is the **approved workflow**. A schedule or manual
+trigger starts the runner, which loads the approved version and executes its
+steps according to their conditions. Use fixed operations and code for work
+that has a reliable rule, including data collection, normalization, filtering,
+deduplication, branching, and state updates. Reserve model steps for judgments
+the workflow cannot reliably express as rules. A run can make zero model calls. Runtime provider resolution happens only
+after a model step passes its condition, so the fixed path can finish with
+no runtime provider configured.
+
+When a condition selects a model step, the runner resolves just the inputs
+declared for it, pairs them with the step's saved instructions and output
+schema, and calls the selected provider. Later steps can use the validated
+result in fixed logic. The approved workflow still determines which tool
+calls and write actions are possible.
+
+The [review requests example](../examples/review-requests/workflow.json)
+shows this split. Fixed operations read the input, filter out items already
+handled, and record explicit review requests. The model step receives only
+the remaining comments, with instructions to judge whether they ask for
+changes and to summarize them. If there are no such comments, the model
+step is skipped. Fixed steps record the results and update the handled set.
 
 - **Model steps.** The runner sends the defined input to the selected provider and checks the output against the step's schema. If the output does not match, the runner retries once with the validation error included. A second mismatch fails the run. Later steps never see output that did not pass the check.
 - **Task state.** A workflow can keep a small key-value state between runs, such as the IDs of reviews it has already seen. The runner saves state changes only when the run succeeds, so a failed run does not mark items as handled.
@@ -93,10 +254,10 @@ The background service starts the saved workflow when its trigger fires. The run
 - **Missed triggers.** If the machine was asleep or the service stopped when a trigger was due, the service runs the task once on resume, however many times it was missed. A task can choose to skip missed triggers instead.
 - **Overlapping runs.** If a trigger fires while the task's previous run is still active, the new run is skipped and recorded as skipped.
 
-Each run records the workflow version it used, its outcome, the steps it reached, and the model steps that ran with their token usage. Users can inspect the same run through any entry point.
+Each run records the workflow version it used, its outcome, the steps it reached, and the model steps that ran with their token usage and available provider and model information. Users can inspect the same run through any entry point.
 
 ## Providers and integrations
 
-The core can discover supported local model clients and check their sign-in status through supported interfaces. Users can also configure providers explicitly. Workflow authoring and runtime model steps can use different providers. A provider used for runtime steps must allow unattended use under its terms. If it is signed out or unavailable when a run needs it, that step fails with the reason unless the workflow's routing rule names a fallback. Credentials stay with their integration or credential store.
+Core discovers supported local clients and queries account model catalogs through provider adapters. Users can configure accounts and their credentials explicitly. Planner and runtime defaults follow the [saved model routes](#current-routing-and-handoffs). A runtime provider must support unattended execution. Credentials stay with their integration or credential store.
 
 Sagitta works with MCP in two directions. Its outbound MCP client calls external tools needed by workflows. Its inbound MCP server exposes Sagitta task operations to external agents through the CLI. All clients use the same task and authorization state.

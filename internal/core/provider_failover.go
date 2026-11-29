@@ -26,6 +26,9 @@ func (f *failoverProvider) Complete(ctx context.Context, req model.Request) (mod
 	var resp model.Response
 	var err error
 	for _, p := range f.providers {
+		if err := ctx.Err(); err != nil {
+			return resp, err
+		}
 		resp, err = p.Complete(ctx, req)
 		if err == nil {
 			return resp, nil

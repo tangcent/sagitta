@@ -1,6 +1,7 @@
 package model
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -35,7 +36,7 @@ EVENTS
 	p := NewCodex("local", "", "example", []string{dir})
 	req := Request{Input: []byte(`{"note":"input-marker"}`), OutputSchema: []byte(`{"type":"object"}`)}
 	got, err := p.Complete(t.Context(), req)
-	want := Response{Text: `{"value":true}`, Usage: Usage{InputTokens: 11, OutputTokens: 3, Known: true}}
+	want := Response{Text: `{"value":true}`, Usage: Usage{InputTokens: 11, OutputTokens: 3, Known: true}, Selection: Selection{Provider: "local", Model: "example"}}
 	if err != nil || got != want {
 		t.Fatalf("completion: %+v, %v", got, err)
 	}
@@ -52,5 +53,25 @@ func TestCodexRejectsToolEvents(t *testing.T) {
 	_, _ = events.Write([]byte(`{"type":"item.started","item":{"type":"command_execution"}}`))
 	if _, err := events.response(); err == nil || !strings.Contains(err.Error(), "attempted to use a tool") {
 		t.Fatalf("tool event: %v", err)
+	}
+}
+
+func TestCodexFailedTurnDistinguishesAvailabilityFromRejection(t *testing.T) {
+	for _, test := range []struct {
+		event    string
+		rejected bool
+	}{
+		{`{"type":"turn.failed","error":{"message":"You have hit your usage limit."}}`, false},
+		{`{"type":"turn.failed","error":{"message":"The request was rejected."}}`, true},
+		{`{"type":"error","message":"The account is rate limited."}`, false},
+		{`{"type":"turn.failed","error":{"message":"Something unexpected happened."}}`, false},
+		{`{"type":"turn.completed"}`, false},
+	} {
+		var events codexEvents
+		_, _ = events.Write([]byte(test.event))
+		_, err := events.response()
+		if err == nil || errors.Is(err, ErrRequestRejected) != test.rejected {
+			t.Fatalf("event %s: %v", test.event, err)
+		}
 	}
 }

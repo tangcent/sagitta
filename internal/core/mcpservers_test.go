@@ -81,7 +81,7 @@ func TestMCPServerTools(t *testing.T) {
 		t.Fatal(err)
 	}
 	all := strings.Join(review.Effects, "\n")
-	if norm.Steps[0].Op != "mcp.tracker.list_issues@1" || review.Steps[0].Kind != "mcp" ||
+	if norm.Steps[0].Op != "mcp.tracker.list_issues@1" || review.Steps[0].Kind != "mcp" || review.Steps[0].Effect != workflow.EffectWrite ||
 		!strings.Contains(all, `open (write): starts MCP server tracker v1 (`+exe+` fake-mcp `) ||
 		!strings.Contains(all, `outside the code sandbox, and calls its tool "create-issue"; the server marks it destructive`) ||
 		!strings.Contains(all, `calls its tool "list_issues"; the server marks it read-only`) {
@@ -95,7 +95,7 @@ func TestMCPServerTools(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := runOnce(t, e, reg.Task.ID)
-	if r.Status != runner.StatusSucceeded || len(r.Outputs) != 3 {
+	if r.Status != runner.StatusSucceeded || len(r.Outputs) != 3 || r.Steps[0].Effect != workflow.EffectWrite {
 		t.Fatalf("run: %s %s %v", r.Status, r.Error, r.Outputs)
 	}
 	value := func(i int) any { return r.Outputs[i].(map[string]any)["value"] }
@@ -143,15 +143,24 @@ func TestMCPServerTools(t *testing.T) {
 	b, _ := e.c.Brief(d.DraftID)
 	found := false
 	for _, op := range b.Input.Catalog {
-		found = found || (op.Ref() == "mcp.tracker.list_issues@2" && op.MCP != nil && op.MCP.ReadOnlyHint)
+		found = found || (op.Ref() == "mcp.tracker.list_issues@2" && op.MCP != nil && op.MCP.ReadOnlyHint && op.MCP.Command == "")
 	}
 	if !found {
-		t.Fatal("the brief's catalog has no MCP tools")
+		t.Fatal("the brief should show MCP tool metadata without launch details")
 	}
 
 	// 8. Removed: runs fail with the reason; new workflows are refused.
 	if err := e.c.RemoveMCPServer("tracker"); err != nil {
 		t.Fatal(err)
+	}
+	brief, err := e.c.Brief(d.DraftID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, op := range brief.Input.Catalog {
+		if op.MCP != nil && op.MCP.Server == "tracker" {
+			t.Fatalf("revoked operation remains discoverable: %s", op.Ref())
+		}
 	}
 	if r = runOnce(t, e, bad2.Task.ID); r.Status != runner.StatusFailed || !strings.Contains(r.Error, "MCP server tracker was removed") {
 		t.Fatalf("run after removal: %q", r.Error)
