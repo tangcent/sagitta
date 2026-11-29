@@ -53,7 +53,8 @@ jobs:
             const types = Object.keys(typeToLabel);
             const subjectPattern = new RegExp(`^(${types.join('|')})(\\([a-z0-9-]+\\))?!?: \\S.+$`);
             const releasePattern = /^release\s+v?\d+\.\d+\.\d+$/;
-            const branchPattern = new RegExp(`^(${types.join('|')})/[a-z0-9]+(-[a-z0-9]+)*$`);
+            const branchTypes = [...types, 'feature'];
+            const branchPattern = new RegExp(`^(${branchTypes.join('|')})/[a-z0-9]+(-[a-z0-9]+)*$`);
             const releaseBranchPattern = /^release\/v?\d+\.\d+\.\d+$/;
             const subjectOk = message => subjectPattern.test(message) || releasePattern.test(message);
             const branchOk = branch => branchPattern.test(branch) || releaseBranchPattern.test(branch);
@@ -139,6 +140,8 @@ jobs:
             \`\`\`
 
             Types: ${types.map(t => `\`${t}\``).join(', ')}. See \`.skills/git-commit/SKILL.md\`.
+
+            Branch names also accept \`feature/\` as an alias for \`feat/\`.
 
             Fix a pushed commit with:
             \`\`\`bash
