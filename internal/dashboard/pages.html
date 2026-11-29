@@ -241,6 +241,19 @@
 <div class="heading"><h1>Review workflow</h1><span class="status {{.Draft.State}}">{{label .Draft.State}}</span></div>
 {{with .Draft.Summary}}<p class="description">{{.}}</p>{{end}}
 {{if .Form.Error}}<p class="notice">{{.Form.Error}}</p>{{end}}
+{{if .Draft.NextAction.PlannerSetup}}
+<section class="panel">
+  <h2>Set up a planner model</h2>
+  <p>Sagitta needs a planner provider to turn your request into a workflow. Run one of these commands in a terminal and follow the prompts.</p>
+  <pre><code>sagitta provider add anthropic --planner</code></pre>
+  <pre><code>sagitta provider add deepseek --planner</code></pre>
+  <p>Your request is saved in this draft.</p>
+  <form method="post" action="/drafts/{{.Draft.DraftID}}/retry-plan">
+    <input type="hidden" name="revision" value="{{.Draft.Revision}}">
+    <button class="primary" type="submit">Retry planning after setup</button>
+  </form>
+</section>
+{{else}}
 {{with .Draft.NextAction.Message}}<p class="panel">{{.}}</p>{{end}}
 {{if eq .Draft.State "needs_input"}}
 {{if or (eq .Draft.NextAction.Type "choose") (eq .Draft.NextAction.Type "plan")}}
@@ -263,6 +276,7 @@
   </div>
   <div class="actions"><button class="primary" type="submit">Send answer</button></div>
 </form>
+{{end}}
 {{end}}
 {{end}}
 {{if .Draft.Definition}}
@@ -297,6 +311,16 @@
 </details>
 {{end}}
 {{if eq .Draft.State "ready_for_review"}}
+{{with .Draft.ProviderGuidance}}
+<section class="panel">
+  <h2>Runtime model setup</h2>
+  {{range .}}
+  <p>{{.Message}}</p>
+  {{if .CodexPath}}<p>A signed-in Codex CLI is available for default model steps. To configure it, run <code>sagitta provider add codex --runtime</code>.</p>{{end}}
+  {{end}}
+  <p>Use <code>sagitta provider list</code> to check your settings or <code>sagitta provider add</code> to configure a provider. A test needs it when it reaches a model step that uses it.</p>
+</section>
+{{end}}
 <div class="actions">
   <form method="post" action="/drafts/{{.Draft.DraftID}}/test"><input type="hidden" name="revision" value="{{.Draft.Revision}}"><button type="submit">Test workflow</button></form>
   <form method="post" action="/drafts/{{.Draft.DraftID}}/test"><input type="hidden" name="revision" value="{{.Draft.Revision}}"><input type="hidden" name="allow_writes" value="on"><button type="submit" class="danger">Test with writes</button></form>

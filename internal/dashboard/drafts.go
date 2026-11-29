@@ -205,7 +205,7 @@ func (b *browser) createFromJSON(w http.ResponseWriter, r *http.Request, taskRef
 	if err != nil {
 		retry := draftFormFrom(d)
 		retry.Workflow, retry.Summary = form.Workflow, form.Summary
-		b.renderDraftError(w, d, retry, err)
+		b.renderDraftError(w, r, d, retry, err)
 		return
 	}
 	http.Redirect(w, r, draftPath(updated.DraftID), http.StatusSeeOther)
@@ -244,7 +244,7 @@ func (b *browser) draft(w http.ResponseWriter, r *http.Request) {
 		pageError(w, err)
 		return
 	}
-	b.renderDraft(w, http.StatusOK, d, draftFormFrom(d), nil)
+	b.renderDraft(w, r, http.StatusOK, d, draftFormFrom(d), nil)
 }
 
 func (b *browser) submitDraftForm(w http.ResponseWriter, r *http.Request) {
@@ -269,20 +269,26 @@ func (b *browser) submitDraftForm(w http.ResponseWriter, r *http.Request) {
 	form.Summary = values.Get("summary")
 	def, err := decodeWorkflow(form.Workflow)
 	if err != nil {
-		b.renderFormError(w, d, form, err)
+		b.renderFormError(w, r, d, form, err)
 		return
 	}
 	updated, err := b.core.SubmitDraft(d.DraftID, revision, def, form.Summary, nil)
 	if err != nil {
-		b.renderDraftError(w, d, form, err)
+		b.renderDraftError(w, r, d, form, err)
 		return
 	}
 	http.Redirect(w, r, draftPath(updated.DraftID), http.StatusSeeOther)
 }
 
-// answerDraftForm continues a service-planned draft: it answers a planner
-// question or retries after a failed plan.
 func (b *browser) answerDraftForm(w http.ResponseWriter, r *http.Request) {
+	b.continueDraftPlanForm(w, r, false)
+}
+
+func (b *browser) retryDraftPlanForm(w http.ResponseWriter, r *http.Request) {
+	b.continueDraftPlanForm(w, r, true)
+}
+
+func (b *browser) continueDraftPlanForm(w http.ResponseWriter, r *http.Request, retry bool) {
 	values, err := formValues(w, r)
 	if err != nil {
 		b.revisionFailure(w, r, http.StatusBadRequest, err)
@@ -293,36 +299,32 @@ func (b *browser) answerDraftForm(w http.ResponseWriter, r *http.Request) {
 		b.revisionFailure(w, r, http.StatusBadRequest, err)
 		return
 	}
-	// A selected option takes precedence over the text box, as the form says.
-	text := strings.TrimSpace(values.Get("option"))
-	if text == "" {
-		text = strings.TrimSpace(values.Get("answer"))
+	id := r.PathValue("id")
+	allowSlowWrite(w)
+	if retry {
+		_, err = b.core.RetryDraftPlan(r.Context(), id, revision)
+	} else {
+		// A selected option takes precedence over the text box.
+		text := strings.TrimSpace(values.Get("option"))
+		if text == "" {
+			text = strings.TrimSpace(values.Get("answer"))
+		}
+		if text == "" {
+			err = &core.Error{Code: core.CodeInvalid, Message: "Write an answer or choose an option."}
+		} else {
+			_, err = b.core.AnswerDraft(r.Context(), id, revision, text)
+		}
 	}
-	if text == "" {
-		d, getErr := b.core.GetDraft(r.PathValue("id"))
+	if err != nil {
+		d, getErr := b.core.GetDraft(id)
 		if getErr != nil {
 			pageError(w, getErr)
 			return
 		}
-		form := draftFormFrom(d)
-		form.Error = "Write an answer or choose an option."
-		b.renderDraft(w, http.StatusBadRequest, d, form, nil)
+		b.renderDraftError(w, r, d, draftFormFrom(d), err)
 		return
 	}
-	allowSlowWrite(w)
-	_, err = b.core.AnswerDraft(r.Context(), r.PathValue("id"), revision, text)
-	d, getErr := b.core.GetDraft(r.PathValue("id"))
-	if getErr != nil {
-		pageError(w, getErr)
-		return
-	}
-	if err != nil {
-		form := draftFormFrom(d)
-		form.Error = err.Error()
-		b.renderDraft(w, draftStatus(err), d, form, nil)
-		return
-	}
-	http.Redirect(w, r, draftPath(d.DraftID), http.StatusSeeOther)
+	http.Redirect(w, r, draftPath(id), http.StatusSeeOther)
 }
 
 func (b *browser) testDraftForm(w http.ResponseWriter, r *http.Request) {
@@ -353,10 +355,10 @@ func (b *browser) testDraftForm(w http.ResponseWriter, r *http.Request) {
 		} else {
 			form.Error = err.Error()
 		}
-		b.renderDraft(w, draftStatus(err), d, form, nil)
+		b.renderDraft(w, r, draftStatus(err), d, form, nil)
 		return
 	}
-	b.renderDraft(w, http.StatusOK, d, form, &result)
+	b.renderDraft(w, r, http.StatusOK, d, form, &result)
 }
 
 func (b *browser) registerDraftForm(w http.ResponseWriter, r *http.Request) {
@@ -382,11 +384,11 @@ func (b *browser) registerDraftForm(w http.ResponseWriter, r *http.Request) {
 		}
 		form := draftFormFrom(d)
 		form.Error = err.Error()
-		b.renderDraft(w, draftStatus(err), d, form, nil)
+		b.renderDraft(w, r, draftStatus(err), d, form, nil)
 		return
 	}
 	if result == nil {
-		b.renderDraft(w, http.StatusConflict, d, draftFormFrom(d), nil)
+		b.renderDraft(w, r, http.StatusConflict, d, draftFormFrom(d), nil)
 		return
 	}
 	http.Redirect(w, r, taskPath(result.Task.ID), http.StatusSeeOther)
@@ -403,11 +405,9 @@ func (b *browser) formFailure(w http.ResponseWriter, status int, title string, f
 	render(w, status, "draft-form", title, form)
 }
 
-func (b *browser) renderDraft(w http.ResponseWriter, status int, d core.DraftView, form draftForm, result *runner.Result) {
-	b.renderDraftDefinition(w, status, d, form, result, d.Definition)
-}
-
-func (b *browser) renderDraftDefinition(w http.ResponseWriter, status int, d core.DraftView, form draftForm, result *runner.Result, def *workflow.Definition) {
+func (b *browser) renderDraft(w http.ResponseWriter, r *http.Request, status int, d core.DraftView, form draftForm, result *runner.Result) {
+	d.ProviderGuidance = b.core.DraftProviderGuidance(r.Context(), d)
+	def := d.Definition
 	render(w, status, "draft", "Review workflow", draftPage{
 		Draft: d,
 		Form:  form,
@@ -417,14 +417,14 @@ func (b *browser) renderDraftDefinition(w http.ResponseWriter, status int, d cor
 	})
 }
 
-func (b *browser) renderFormError(w http.ResponseWriter, d core.DraftView, form draftForm, err error) {
+func (b *browser) renderFormError(w http.ResponseWriter, r *http.Request, d core.DraftView, form draftForm, err error) {
 	form.Error = err.Error()
-	b.renderDraft(w, http.StatusBadRequest, d, form, nil)
+	b.renderDraft(w, r, http.StatusBadRequest, d, form, nil)
 }
 
-func (b *browser) renderDraftError(w http.ResponseWriter, d core.DraftView, form draftForm, err error) {
+func (b *browser) renderDraftError(w http.ResponseWriter, r *http.Request, d core.DraftView, form draftForm, err error) {
 	form.Error = err.Error()
-	b.renderDraft(w, draftStatus(err), d, form, nil)
+	b.renderDraft(w, r, draftStatus(err), d, form, nil)
 }
 
 func (b *browser) revisionFailure(w http.ResponseWriter, r *http.Request, status int, err error) {
@@ -683,7 +683,7 @@ func (b *browser) editDraftSteps(w http.ResponseWriter, r *http.Request) {
 	// Against a newer draft they would land on other steps, so stop here.
 	if revision != d.Revision {
 		form.Error = fmt.Sprintf("Draft %s changed since that revision; it is now at revision %d. Your step edits were not applied: reload the page and make them again.", d.DraftID, d.Revision)
-		b.renderDraft(w, http.StatusConflict, d, form, nil)
+		b.renderDraft(w, r, http.StatusConflict, d, form, nil)
 		return
 	}
 	form.Summary = strings.TrimSpace(values.Get("summary"))
@@ -697,25 +697,25 @@ func (b *browser) editDraftSteps(w http.ResponseWriter, r *http.Request) {
 	if def.Steps == nil {
 		// Nothing could be rebuilt; show the stored steps.
 		form.Error = err.Error()
-		b.renderDraft(w, http.StatusBadRequest, d, form, nil)
+		b.renderDraft(w, r, http.StatusBadRequest, d, form, nil)
 		return
 	}
 	// Adding a row or moving a step only reshapes the form. It must not run
 	// validation yet: the user may still need to fill in the new input. Only
 	// an explicit save submits the definition for review.
 	if structuralEdit(values) {
-		b.renderEditedDraft(w, http.StatusOK, d, form, &def, sources)
+		b.renderEditedDraft(w, r, http.StatusOK, d, form, &def, sources)
 		return
 	}
 	if err != nil {
 		form.Error = err.Error()
-		b.renderEditedDraft(w, http.StatusBadRequest, d, form, &def, sources)
+		b.renderEditedDraft(w, r, http.StatusBadRequest, d, form, &def, sources)
 		return
 	}
 	updated, err := b.core.SubmitDraft(d.DraftID, revision, def, form.Summary, nil)
 	if err != nil {
 		form.Error = err.Error()
-		b.renderEditedDraft(w, draftStatus(err), d, form, &def, sources)
+		b.renderEditedDraft(w, r, draftStatus(err), d, form, &def, sources)
 		return
 	}
 	http.Redirect(w, r, draftPath(updated.DraftID), http.StatusSeeOther)
@@ -733,9 +733,10 @@ func structuralEdit(values url.Values) bool {
 	return false
 }
 
-func (b *browser) renderEditedDraft(w http.ResponseWriter, status int, d core.DraftView, form draftForm, def *workflow.Definition, sources []int) {
+func (b *browser) renderEditedDraft(w http.ResponseWriter, r *http.Request, status int, d core.DraftView, form draftForm, def *workflow.Definition, sources []int) {
 	steps := buildStepsForm(d, def, sources)
 	steps.Summary = form.Summary
+	d.ProviderGuidance = b.core.DraftProviderGuidance(r.Context(), d)
 	render(w, status, "draft", "Review workflow", draftPage{
 		Draft: d,
 		Form:  form,

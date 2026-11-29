@@ -440,6 +440,8 @@ func (c *Core) plannerConfigured() (bool, error) {
 	return ps.Planner != "", err
 }
 
+const plannerNotConfigured = "no planner model provider is configured; add one with `sagitta provider add <type> --planner`"
+
 func (c *Core) plannerProvider() (model.Provider, error) {
 	if c.cfg.Planner != nil {
 		return c.cfg.Planner, nil
@@ -449,7 +451,7 @@ func (c *Core) plannerProvider() (model.Provider, error) {
 		return nil, err
 	}
 	if ps.Planner == "" {
-		return nil, errf(CodeInvalid, "no planner model provider is configured; add one with `sagitta provider add <type> --planner`")
+		return nil, errf(CodeInvalid, "%s", plannerNotConfigured)
 	}
 	return c.failoverFor("planner", ps.Planner)
 }

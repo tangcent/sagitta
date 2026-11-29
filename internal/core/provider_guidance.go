@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/tangcent/sagitta/internal/model"
+	"github.com/tangcent/sagitta/internal/store"
 )
 
 // ProviderGuidance contains the current issue and an optional Codex setup.
@@ -99,6 +100,27 @@ func (c *Core) ModelProviderGuidance(ctx context.Context, name string, passive b
 		c.providerUI.lastHint = result
 	}
 	return result, nil
+}
+
+// DraftProviderGuidance checks each runtime provider used by a draft in review.
+func (c *Core) DraftProviderGuidance(ctx context.Context, draft DraftView) []ProviderGuidance {
+	if draft.Definition == nil || draft.State != store.DraftReadyForReview {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	var guidance []ProviderGuidance
+	seen := make(map[string]bool)
+	for _, step := range draft.Definition.Steps {
+		if step.Model == nil || seen[step.Model.Provider] {
+			continue
+		}
+		seen[step.Model.Provider] = true
+		if info, err := c.ModelProviderGuidance(ctx, step.Model.Provider, false); err == nil && info.Message != "" {
+			guidance = append(guidance, info)
+		}
+	}
+	return guidance
 }
 
 func providerRevision(p ProviderConfig) string {
