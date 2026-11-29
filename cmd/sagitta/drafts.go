@@ -42,6 +42,7 @@ func draftCmd(g globals, args []string) error {
 	reason := fs.String("reason", "", "for require: why the task needs it")
 	choose := fs.String("choose", "", "for decide: the candidate to install")
 	decline := fs.Bool("decline", false, "for decide: decline installing anything, so the task is planned without it")
+	allowWrites := fs.Bool("allow-writes", false, "for test: allow real external writes for the reviewed --revision")
 	var toolFiles listFlag
 	fs.Var(&toolFiles, "tool", "a reusable tool JSON file proposed with the workflow (repeatable)")
 	pos, err := parseFlags(fs, args[1:])
@@ -207,10 +208,19 @@ func draftCmd(g globals, args []string) error {
 		if e != nil {
 			return e
 		}
+		if *allowWrites {
+			if e := needRevision(); e != nil {
+				return e
+			}
+		}
 		var res runner.Result
-		raw, err = c.Do("POST", "/v1/drafts/"+id+"/test", nil, nil, &res)
+		raw, err = c.Do("POST", "/v1/drafts/"+id+"/test-run", nil, core.DraftTestOptions{Revision: *revision, AllowWrites: *allowWrites}, &res)
 		if err != nil {
-			return err
+			var ce *core.Error
+			if errors.As(err, &ce) && ce.Code == "internal" && ce.Message == "service returned 404 Not Found" {
+				return errors.New("the running Sagitta service does not support guarded draft tests; restart it with the current binary")
+			}
+			return staleHint(g, err)
 		}
 		return emitRaw(g, raw, func(w io.Writer) { printTestResult(w, res) })
 	case "list":

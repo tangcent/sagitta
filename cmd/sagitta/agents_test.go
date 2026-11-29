@@ -16,6 +16,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/tangcent/sagitta/internal/client"
+	"github.com/tangcent/sagitta/internal/core"
 	"github.com/tangcent/sagitta/internal/testutil"
 )
 
@@ -172,6 +174,23 @@ func TestAgentEntryPoints(t *testing.T) {
 	if isErr || d["draft_id"] != id || d["state"] != "ready_for_review" {
 		t.Fatalf("draft_recheck after sign-in: %v", d)
 	}
+	requestsBeforeTests, _ := gh.Requests()
+	if blocked, isErr := m.tool("draft_test", map[string]any{"draft_id": id}); !isErr || blocked["error"].(map[string]any)["code"] != core.CodeDraftTestWrites {
+		t.Fatalf("draft_test over MCP: %v", blocked)
+	}
+	if blocked, ok := cli("draft", "test", id); ok || blocked["error"].(map[string]any)["code"] != core.CodeDraftTestWrites {
+		t.Fatalf("draft test through CLI: %v", blocked)
+	}
+	_, err = client.New(filepath.Join(home, "sagitta.sock")).Do("POST", "/v1/drafts/"+id+"/test", nil, nil, nil)
+	if ce, ok := err.(*core.Error); !ok || ce.Code != core.CodeDraftTestWrites {
+		t.Fatalf("legacy draft test: %v", err)
+	}
+	if stale, isErr := m.tool("draft_test", map[string]any{"draft_id": id, "revision": waiting, "allow_writes": true}); !isErr || stale["error"].(map[string]any)["code"] != core.CodeStale {
+		t.Fatalf("stale draft test over MCP: %v", stale)
+	}
+	if requests, _ := gh.Requests(); requests != requestsBeforeTests || len(gh.Merges()) != 0 {
+		t.Fatalf("blocked draft tests reached GitHub: %d requests, %v merges", requests-requestsBeforeTests, gh.Merges())
+	}
 	reg, isErr := m.tool("draft_register", map[string]any{"draft_id": id, "revision": d["revision"]})
 	if isErr {
 		t.Fatalf("draft_register: %v", reg)
@@ -229,6 +248,9 @@ func TestAgentEntryPoints(t *testing.T) {
 	d, ok = cli("draft", "recheck", id2, "--revision", fmt.Sprint(waiting))
 	if !ok || d["draft_id"] != id2 || d["state"] != "ready_for_review" {
 		t.Fatalf("recheck after sign-in: %v", d)
+	}
+	if tested, ok := cli("draft", "test", id2, "--allow-writes", "--revision", fmt.Sprint(d["revision"])); !ok || tested["status"] != "succeeded" || len(gh.Merges()) != 1 {
+		t.Fatalf("confirmed draft test against already-merged PR: %v", tested)
 	}
 	if r, ok := cli("draft", "register", id2, "--revision", fmt.Sprint(d["revision"])); !ok {
 		t.Fatalf("register: %v", r)

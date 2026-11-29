@@ -111,6 +111,7 @@ func Handler(c *core.Core) http.Handler {
 	mux.HandleFunc("POST /v1/drafts/{id}/answer", h.answerDraft)
 	mux.HandleFunc("POST /v1/drafts/{id}/register", h.registerDraft)
 	mux.HandleFunc("POST /v1/drafts/{id}/test", h.testDraft)
+	mux.HandleFunc("POST /v1/drafts/{id}/test-run", h.testDraftWithOptions)
 	mux.HandleFunc("GET /v1/drafts/{id}/brief", h.briefDraft)
 	mux.HandleFunc("POST /v1/drafts/{id}/submit", h.submitDraft)
 	return mux
@@ -136,7 +137,7 @@ func write(w http.ResponseWriter, v any, err error) {
 				status = http.StatusBadRequest
 			case core.CodeNotFound:
 				status = http.StatusNotFound
-			case core.CodeConflict, core.CodeNotActive, core.CodeStale, core.CodeSignIn:
+			case core.CodeConflict, core.CodeNotActive, core.CodeStale, core.CodeSignIn, core.CodeDraftTestWrites:
 				status = http.StatusConflict
 			}
 		}
@@ -634,6 +635,18 @@ func (h *handler) registerDraft(w http.ResponseWriter, r *http.Request) {
 
 func (h *handler) testDraft(w http.ResponseWriter, r *http.Request) {
 	res, err := h.c.TestDraft(r.Context(), r.PathValue("id"))
+	write(w, res, err)
+}
+
+// New clients use a separate route because older services ignore the body
+// on /test and would execute writes even without explicit confirmation.
+func (h *handler) testDraftWithOptions(w http.ResponseWriter, r *http.Request) {
+	var opts core.DraftTestOptions
+	if err := decodeInto(r, &opts); err != nil {
+		write(w, nil, err)
+		return
+	}
+	res, err := h.c.TestDraftWithOptions(r.Context(), r.PathValue("id"), opts)
 	write(w, res, err)
 }
 

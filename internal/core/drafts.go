@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/tangcent/sagitta/internal/catalog"
+	"github.com/tangcent/sagitta/internal/coderun"
 	"github.com/tangcent/sagitta/internal/ops"
 	"github.com/tangcent/sagitta/internal/planner"
 	"github.com/tangcent/sagitta/internal/runner"
@@ -523,13 +524,36 @@ func (c *Core) RegisterDraft(id string, revision int) (DraftView, *RegisterResul
 	return viewDraft(claimed), &res, nil
 }
 
-// TestDraft runs the draft's workflow once without registering it. It
-// starts from empty task state and stores nothing; model steps do call the
-// runtime provider.
+// CodeDraftTestWrites means a test requires confirmation of its external effects.
+const CodeDraftTestWrites = "write_confirmation_required"
+
+// DraftTestOptions controls a single draft test run. A write-capable test
+// requires the revision of the workflow the caller reviewed.
+type DraftTestOptions struct {
+	Revision    int  `json:"revision,omitempty"`
+	AllowWrites bool `json:"allow_writes,omitempty"`
+}
+
+// TestDraft runs a draft once without allowing external writes.
 func (c *Core) TestDraft(ctx context.Context, id string) (runner.Result, error) {
+	return c.TestDraftWithOptions(ctx, id, DraftTestOptions{})
+}
+
+// TestDraftWithOptions starts from empty task state and stores no run.
+// Model steps still call the runtime provider.
+func (c *Core) TestDraftWithOptions(ctx context.Context, id string, opts DraftTestOptions) (runner.Result, error) {
+	if opts.Revision < 0 || (opts.AllowWrites && opts.Revision == 0) {
+		return runner.Result{}, errf(CodeInvalid, "a positive revision is required to allow writes in a draft test")
+	}
 	d, err := c.loadDraft(id)
 	if err != nil {
 		return runner.Result{}, err
+	}
+	if opts.Revision != 0 && opts.Revision != d.Revision {
+		return runner.Result{}, c.staleErr(id)
+	}
+	if opts.AllowWrites && d.State != store.DraftReadyForReview {
+		return runner.Result{}, errf(CodeInvalid, "draft %s is %s; test writes require a draft ready for review", id, d.State)
 	}
 	if len(d.Body.Definition) == 0 {
 		return runner.Result{}, errf(CodeInvalid, "draft %s has no workflow yet (state %s)", id, d.State)
@@ -542,10 +566,74 @@ func (c *Core) TestDraft(ctx context.Context, id string) (runner.Result, error) 
 	if err != nil {
 		return runner.Result{}, err
 	}
+	if !opts.AllowWrites {
+		if steps := draftTestWriteSteps(def, reg); len(steps) > 0 {
+			return runner.Result{}, errf(CodeDraftTestWrites,
+				"draft test did not run: steps %s can write outside Sagitta; review the effects, then pass --allow-writes --revision %d to run them",
+				strings.Join(steps, ", "), d.Revision)
+		}
+	}
 	r := &runner.Runner{Ops: reg, Code: c.codeConfig(), Provider: c.runtimeRouter(), RetryDelay: 500 * time.Millisecond, Now: c.now}
 	res := r.Run(ctx, def, map[string]any{})
 	res.State = nil
 	return res, nil
+}
+
+func draftTestWriteSteps(def workflow.Definition, reg *ops.Registry) []string {
+	checked := map[string]bool{}
+	var mayWrite func(string) bool
+	codeMayWrite := func(p coderun.Permissions) bool {
+		if len(p.WriteHosts) > 0 {
+			return true
+		}
+		for _, ref := range p.Ops {
+			if mayWrite(ref) {
+				return true
+			}
+		}
+		return false
+	}
+	mayWrite = func(ref string) bool {
+		if blocked, ok := checked[ref]; ok {
+			return blocked
+		}
+		name, version := workflow.SplitOp(ref)
+		spec, ok := reg.Lookup(name, version)
+		// MCP servers run unsandboxed. A read-only tool annotation is a
+		// claim by the server and cannot constrain what its process does.
+		if !ok || spec.MCP != nil {
+			return true
+		}
+		if spec.Tool != nil {
+			checked[ref] = true // Fail closed on a cyclic dependency.
+			checked[ref] = codeMayWrite(spec.Tool.Permissions)
+			return checked[ref]
+		}
+		// result.log emits into this test's ephemeral result only.
+		if spec.Ref() == "result.log@1" {
+			return false
+		}
+		switch spec.Effect {
+		case workflow.EffectNone, workflow.EffectRead, workflow.EffectState:
+			return false
+		default:
+			return true
+		}
+	}
+	var steps []string
+	for _, step := range def.Steps {
+		switch {
+		case step.Code != nil:
+			if codeMayWrite(step.Code.Permissions) {
+				steps = append(steps, step.ID)
+			}
+		case step.Model == nil:
+			if mayWrite(step.Op) {
+				steps = append(steps, step.ID)
+			}
+		}
+	}
+	return steps
 }
 
 // draftTools re-checks a draft's proposed tools against the current
