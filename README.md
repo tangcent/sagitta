@@ -11,17 +11,11 @@ Every install starts from the same base: the Sagitta CLI and its background serv
 | Method | How |
 | --- | --- |
 | Desktop app | Download and run the installer. It includes the CLI and background service, and its settings can add the other components. |
-| CLI | Run the install script below. |
+| CLI | Follow the macOS installation guide to install a release build. |
 | Agent skill | Install the CLI, then run `sagitta install skills`. |
 | MCP server | Install the CLI, then run `sagitta install mcp`. |
 
-The install script's final URL is not yet decided:
-
-```sh
-curl -fsSL <install-script-url> | sh
-```
-
-The script installs the CLI and registers the background service. It then asks which optional components to add. Anything you skip can be added later:
+Release builds include a checksum manifest and a standalone installer for macOS. The installer installs the CLI and registers the background service. Add optional components from the CLI after setup. See [Install Sagitta on macOS](docs/install.md).
 
 ```sh
 sagitta install web
@@ -33,12 +27,6 @@ sagitta install skills
 
 ```sh
 sagitta install mcp
-```
-
-An agent installing Sagitta for you can't answer the prompts, so it names the components up front:
-
-```sh
-curl -fsSL <install-script-url> | sh -s -- --with skills,mcp
 ```
 
 ## How it works
