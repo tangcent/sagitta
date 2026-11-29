@@ -4,7 +4,7 @@ Sagitta has started stage 5 while the remaining stage 4 work continues. The firs
 
 ## Current status
 
-Stages 1 and 2 are in place. Model steps have been checked against the live DeepSeek API: the first workflow's ambiguous comment was summarized in one call (184 input, 35 output tokens), and the next run made none. The Claude provider has been checked only against a local stand-in.
+Stages 1 through 3 are implemented. Model steps have been checked against the live DeepSeek API: the first workflow's ambiguous comment was summarized in one call (184 input, 35 output tokens), and the next run made none. The Claude provider has been checked only against a local stand-in.
 
 **Stage 1 — runtime and task management**
 
@@ -122,6 +122,9 @@ Decisions made while implementing:
 - The optional loopback dashboard uses the same core as the CLI. It shows tasks, schedules, approved versions, and recent runs with step details and model usage. The service issues one-time sign-in links through its Unix socket. A service restart or disabling the dashboard revokes all browser sessions.
 
 - Browser controls can pause or resume a schedule, start the current approved version manually, and request cancellation of an active run. Mutations use authenticated, same-origin POST requests.
+
+- Release packaging builds Apple Silicon and Intel archives and a shell installer. The installer registers the per-user service and supports `--with skills,mcp` for agent setup. An isolated smoke test covers installation, upgrade with run history intact, and rollback after a failed service registration. The first GitHub release is pending.
+- Browser workflow editing, tool catalog management, and the native desktop app remain planned.
 
 ## First workflow
 
