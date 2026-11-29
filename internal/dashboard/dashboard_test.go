@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"net"
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
@@ -329,5 +330,41 @@ func TestDashboardTaskControls(t *testing.T) {
 	task, err = c.Get(taskID)
 	if err != nil || task.Task.Status != store.TaskActive || task.Task.NextFireAt == nil || !task.Task.NextFireAt.Equal(now.Add(time.Minute)) {
 		t.Fatalf("resumed task: %+v, %v", task.Task, err)
+	}
+}
+
+func TestStartReportsPortConflict(t *testing.T) {
+	occupied, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer occupied.Close()
+	d := &Dashboard{address: occupied.Addr().String()}
+	err = d.start()
+	if err == nil {
+		t.Fatal("expected a port conflict")
+	}
+	for _, want := range []string{occupied.Addr().String(), "lsof", "sTCP:LISTEN"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("start error %q does not mention %q", err, want)
+		}
+	}
+}
+
+func TestOpenStartsEnabledDashboard(t *testing.T) {
+	home := t.TempDir()
+	if err := os.WriteFile(filepath.Join(home, "web.enabled"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	d := New(nil, home, "127.0.0.1:0")
+	defer d.Close()
+	res := httptest.NewRecorder()
+	d.LocalControl(http.NotFoundHandler()).ServeHTTP(res, httptest.NewRequest(http.MethodPost, "/v1/web/open", nil))
+	if res.Code != http.StatusOK {
+		t.Fatalf("open: got %d: %s", res.Code, res.Body)
+	}
+	var link map[string]string
+	if err := json.Unmarshal(res.Body.Bytes(), &link); err != nil || link["url"] == "" {
+		t.Fatalf("invalid link: %v, %v", link, err)
 	}
 }
