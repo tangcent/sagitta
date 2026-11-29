@@ -54,6 +54,12 @@ table a { display: inline-block; max-width: 22rem; white-space: normal; overflow
 .status.failed, .status.interrupted, .notice { color: var(--danger); background: var(--danger-fill); }
 .notice { padding: .7rem .9rem; border-radius: .35rem; overflow-wrap: anywhere; white-space: pre-wrap; }
 .muted { color: var(--muted); overflow-wrap: anywhere; }
+.actions { display: flex; flex-wrap: wrap; align-items: center; gap: .65rem; }
+.actions button { padding: .45rem .8rem; border: 1px solid var(--line); border-radius: .4rem; background: var(--surface); color: var(--text); font: inherit; font-weight: 650; cursor: pointer; text-align: start; }
+.actions button:hover { border-color: currentColor; }
+.actions button.primary { color: var(--accent); background: var(--accent-fill); }
+.actions button.danger { color: var(--danger); background: var(--danger-fill); }
+.action-note { margin: .35rem 0 1.2rem; font-size: .9rem; }
 .step, .panel + .panel { margin-bottom: .6rem; }
 summary { cursor: pointer; font-weight: 650; }
 .step details { margin-top: .7rem; }
