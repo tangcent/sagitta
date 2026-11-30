@@ -1,5 +1,8 @@
 # Sagitta
 
+[![Test](https://github.com/tangcent/sagitta/actions/workflows/test.yml/badge.svg?branch=main)](https://github.com/tangcent/sagitta/actions/workflows/test.yml)
+[![codecov](https://codecov.io/gh/tangcent/sagitta/branch/main/graph/badge.svg)](https://codecov.io/gh/tangcent/sagitta)
+
 Sagitta is a local-first automation project for turning natural-language requests into inspectable workflows. An LLM helps work out the steps when you create or change a task. A background service then runs the saved workflow when its trigger fires.
 
 **Status** — Available on macOS. Use the CLI, agent skill, or MCP server to
