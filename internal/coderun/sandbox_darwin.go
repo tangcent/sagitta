@@ -34,7 +34,7 @@ func quote(s string) string {
 
 func sandboxed(ctx context.Context, exe string, args []string) (*exec.Cmd, error) {
 	if _, err := os.Stat(sandboxExec); err != nil {
-		return nil, ErrNoIsolation
+		return nil, noIsolation("macOS sandbox-exec is required; check " + sandboxExec)
 	}
 	if strings.ContainsAny(exe, "\x00\n") {
 		return nil, fmt.Errorf("unusable worker path %q", exe)

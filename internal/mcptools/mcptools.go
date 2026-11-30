@@ -24,6 +24,7 @@ import (
 
 	"github.com/tangcent/sagitta/internal/mcpclient"
 	"github.com/tangcent/sagitta/internal/ops"
+	"github.com/tangcent/sagitta/internal/platform"
 	"github.com/tangcent/sagitta/internal/workflow"
 )
 
@@ -47,7 +48,7 @@ type Version struct {
 }
 
 // BaseEnv are the service's environment variables every server gets.
-var BaseEnv = []string{"PATH", "HOME", "USER", "LOGNAME", "LANG", "TMPDIR"}
+var BaseEnv = append([]string{"PATH"}, platform.ChildEnvKeys...)
 
 var (
 	namePattern = regexp.MustCompile(`^[a-z][a-z0-9_]{0,31}$`)
@@ -68,7 +69,7 @@ func (c Config) Validate() error {
 		if !envPattern.MatchString(k) {
 			problems = append(problems, fmt.Sprintf("environment variable %q must be uppercase letters, digits and underscores", k))
 		}
-		if !strings.HasPrefix(ref, "env:") && !strings.HasPrefix(ref, "keychain:") {
+		if _, _, err := platform.SplitRef(ref); err != nil {
 			problems = append(problems, fmt.Sprintf("%s must be a credential reference (env:NAME or keychain:SERVICE), not a value", k))
 		}
 	}

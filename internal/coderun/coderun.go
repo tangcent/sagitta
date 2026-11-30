@@ -47,7 +47,16 @@ const (
 
 // ErrNoIsolation is returned when the platform sandbox is unavailable. Code
 // steps are rejected rather than run without it.
-var ErrNoIsolation = errors.New("generated code needs platform isolation (macOS sandbox-exec), which is not available here; the code step was not run")
+var ErrNoIsolation = errors.New("generated code needs platform isolation but none is available; the code step was not run")
+
+// noIsolation wraps ErrNoIsolation with platform-specific guidance while
+// keeping errors.Is(err, ErrNoIsolation) true.
+func noIsolation(hint string) error {
+	if hint == "" {
+		return ErrNoIsolation
+	}
+	return fmt.Errorf("%w (%s)", ErrNoIsolation, hint)
+}
 
 // Permissions is what a code step's version declares it may access.
 // Anything not listed is denied.

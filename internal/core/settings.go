@@ -10,6 +10,7 @@ import (
 
 	"github.com/tangcent/sagitta/internal/model"
 	"github.com/tangcent/sagitta/internal/planner"
+	"github.com/tangcent/sagitta/internal/platform"
 )
 
 const (
@@ -371,12 +372,7 @@ func (c *Core) SetProviderRoles(planner, runtime string) (ProviderSettings, erro
 }
 
 func splitRef(ref string) (string, string, error) {
-	for _, k := range []string{"env:", "keychain:"} {
-		if len(ref) > len(k) && ref[:len(k)] == k {
-			return k[:len(k)-1], ref[len(k):], nil
-		}
-	}
-	return "", "", fmt.Errorf("credential reference %q must be env:NAME or keychain:SERVICE", ref)
+	return platform.SplitRef(ref)
 }
 
 type builtProvider struct {

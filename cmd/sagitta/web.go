@@ -3,10 +3,9 @@ package main
 import (
 	"fmt"
 	"net/http"
-	"os/exec"
-	"runtime"
 
 	"github.com/tangcent/sagitta/internal/client"
+	"github.com/tangcent/sagitta/internal/platform"
 )
 
 func webLink(g globals, action string, printOnly bool) error {
@@ -19,11 +18,7 @@ func webLink(g globals, action string, printOnly bool) error {
 	if g.json || printOnly {
 		return emit(g, link, link.URL+"\n")
 	}
-	opener := "xdg-open"
-	if runtime.GOOS == "darwin" {
-		opener = "open"
-	}
-	if err := exec.Command(opener, link.URL).Run(); err != nil {
+	if err := platform.OpenBrowser(link.URL); err != nil {
 		return fmt.Errorf("open the browser: %w; get a new link with sagitta web open --print", err)
 	}
 	return nil

@@ -352,6 +352,10 @@ func TestCLIWebListen(t *testing.T) {
 	if err != nil || root.Serve.WebListen != "127.0.0.1:5000" {
 		t.Fatalf("serve: %v %q", err, root.Serve.WebListen)
 	}
+	root, _, err = parseCLI([]string{"serve", "--log-file", "/h/logs/service.log"})
+	if err != nil || root.Serve.LogFile != "/h/logs/service.log" {
+		t.Fatalf("serve --log-file: %v %q", err, root.Serve.LogFile)
+	}
 	root, _, err = parseCLI([]string{"service", "plist", "-web-listen=127.0.0.1:5001"})
 	if err != nil || root.Service.WebListen != "127.0.0.1:5001" || root.Service.Model != "config" {
 		t.Fatalf("service: %v %+v", err, root.Service)
