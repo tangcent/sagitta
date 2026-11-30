@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -326,12 +327,31 @@ func TestDashboardNaturalLanguagePlanning(t *testing.T) {
 }
 
 func TestDashboardProviderSetupAndRetry(t *testing.T) {
-	st, err := store.Open(filepath.Join(t.TempDir(), "sagitta.db"))
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "sagitta.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer st.Close()
 	t.Setenv("SAGITTA_TEST_RUNTIME_KEY", "")
+	t.Setenv("ANTHROPIC_API_KEY", "")
+	t.Setenv("DEEPSEEK_API_KEY", "")
+	codex := filepath.Join(dir, "codex")
+	if err := os.WriteFile(codex, []byte(`#!/bin/sh
+case "$1" in
+login) test -f "$0.signed-in" ;;
+app-server)
+  read -r request
+  printf '%s\n' '{"id":1,"result":{}}'
+  read -r request
+  read -r request
+  printf '%s\n' '{"id":2,"result":{"data":[{"model":"codex-fixture"}]}}'
+  ;;
+*) exit 1 ;;
+esac
+`), 0o700); err != nil {
+		t.Fatal(err)
+	}
 	def := workflow.Definition{
 		Name: "planned-task", Trigger: workflow.Trigger{Type: "manual"},
 		Steps: []workflow.Step{
@@ -343,7 +363,7 @@ func TestDashboardProviderSetupAndRetry(t *testing.T) {
 		},
 	}
 	fake := &model.Fake{Replies: []string{plannerReply("ready", "A manual task with a conditional model step.", "", nil, &def)}}
-	c := core.New(core.Config{Store: st, Ops: ops.Builtin(), Providers: map[string]model.Provider{"planner": fake}})
+	c := core.New(core.Config{Store: st, Ops: ops.Builtin(), CLIDirs: []string{dir}, Providers: map[string]model.Provider{"codex": fake}})
 	defer c.Wait()
 	const origin = "http://127.0.0.1:47659"
 	b := newBrowser(c, "127.0.0.1:47659")
@@ -387,7 +407,7 @@ func TestDashboardProviderSetupAndRetry(t *testing.T) {
 		t.Fatalf("draft without planner: %+v", waiting)
 	}
 	page := request(http.MethodGet, path, nil, http.StatusOK).Body.String()
-	for _, expected := range []string{"Set up a planner model", "sagitta provider add anthropic --planner", "Retry planning after setup", original} {
+	for _, expected := range []string{"Choose a model to plan this workflow", "codex login", "Add an API key", original} {
 		if !strings.Contains(page, expected) {
 			t.Fatalf("planner setup page missing %q", expected)
 		}
@@ -404,15 +424,32 @@ func TestDashboardProviderSetupAndRetry(t *testing.T) {
 	if _, err := c.SetProvider(core.ProviderConfig{Name: "runtime", Type: "deepseek", APIKeyRef: "env:SAGITTA_TEST_RUNTIME_KEY"}, false, true); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := c.SetProvider(core.ProviderConfig{Name: "planner", Type: "deepseek", APIKeyRef: "env:SAGITTA_TEST_RUNTIME_KEY"}, true, false); err != nil {
+	if err := os.WriteFile(codex+".signed-in", nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	request(http.MethodPost, path+"/retry-plan", revision(waiting), http.StatusConflict)
-	retried := request(http.MethodPost, path+"/retry-plan", revision(again), http.StatusSeeOther)
+	page = request(http.MethodGet, path, nil, http.StatusOK).Body.String()
+	if !strings.Contains(page, "Use Codex to plan this workflow") {
+		t.Fatal("sign-in did not refresh the Codex offer")
+	}
+	before, err := c.Providers()
+	if err != nil || len(before.Routes.Planner) != 0 || len(before.Providers) != 1 || fake.Calls() != 0 {
+		t.Fatalf("discovery modified providers or called the model: %+v, %v", before, err)
+	}
+	stale := revision(waiting)
+	stale.Set("planner", "codex")
+	request(http.MethodPost, path+"/retry-plan", stale, http.StatusConflict)
+	accepted := revision(again)
+	accepted.Set("planner", "codex")
+	retried := request(http.MethodPost, path+"/retry-plan", accepted, http.StatusSeeOther)
 	if retried.Header().Get("Location") != path {
 		t.Fatalf("retry redirected away from the original draft: %s", retried.Header().Get("Location"))
 	}
 	ready := load()
+	after, err := c.Providers()
+	if err != nil || after.Runtime != before.Runtime || len(after.Routes.Runtime) != 0 ||
+		len(after.Routes.Planner) != 1 || after.Routes.Planner[0] != (model.Selection{Provider: "codex", Model: "codex-fixture"}) {
+		t.Fatalf("unexpected settings after setup: %+v, %v", after, err)
+	}
 	if ready.State != store.DraftReadyForReview || ready.NextAction.PlannerSetup || ready.Definition == nil || ready.Definition.Name != def.Name {
 		t.Fatalf("retried draft: %+v", ready)
 	}
@@ -425,7 +462,7 @@ func TestDashboardProviderSetupAndRetry(t *testing.T) {
 	}
 
 	page = request(http.MethodGet, path, nil, http.StatusOK).Body.String()
-	if !strings.Contains(page, "Runtime model setup") || !strings.Contains(page, "SAGITTA_TEST_RUNTIME_KEY") ||
+	if !strings.Contains(page, "Model steps use <strong>runtime</strong>") || !strings.Contains(page, "Runtime model setup") || !strings.Contains(page, "SAGITTA_TEST_RUNTIME_KEY") ||
 		strings.Index(page, "Runtime model setup") > strings.Index(page, "Test workflow") {
 		t.Fatal("missing runtime setup should be shown before the test action")
 	}

@@ -83,6 +83,7 @@ func Handler(c *core.Core) http.Handler {
 	mux.HandleFunc("POST /v1/providers", h.addProvider)
 	mux.HandleFunc("GET /v1/providers/discover", h.discoverProviderClients)
 	mux.HandleFunc("GET /v1/providers/inventory", h.discoverProviderModels)
+	mux.HandleFunc("GET /v1/providers/planner-setup", h.discoverPlannerSetup)
 	mux.HandleFunc("GET /v1/providers/routes", h.providerRoutes)
 	mux.HandleFunc("PUT /v1/providers/routes", h.setProviderRoutes)
 	mux.HandleFunc("POST /v1/providers/init", h.initializeProviders)
@@ -120,6 +121,7 @@ func Handler(c *core.Core) http.Handler {
 	mux.HandleFunc("POST /v1/drafts", h.createDraft)
 	mux.HandleFunc("GET /v1/drafts/{id}", h.getDraft)
 	mux.HandleFunc("POST /v1/drafts/{id}/answer", h.answerDraft)
+	mux.HandleFunc("POST /v1/drafts/{id}/retry-plan", h.retryDraftPlan)
 	mux.HandleFunc("POST /v1/drafts/{id}/register", h.registerDraft)
 	mux.HandleFunc("POST /v1/drafts/{id}/test", h.testDraft)
 	mux.HandleFunc("POST /v1/drafts/{id}/test-run", h.testDraftWithOptions)
@@ -382,6 +384,11 @@ func (h *handler) setProviderRoutes(w http.ResponseWriter, r *http.Request) {
 
 type ProviderInitRequest struct {
 	Apply bool `json:"apply"`
+}
+
+func (h *handler) discoverPlannerSetup(w http.ResponseWriter, r *http.Request) {
+	setup, err := h.c.DiscoverPlannerSetup(r.Context())
+	write(w, setup, err)
 }
 
 func (h *handler) initializeProviders(w http.ResponseWriter, r *http.Request) {
@@ -745,6 +752,21 @@ func (h *handler) answerDraft(w http.ResponseWriter, r *http.Request) {
 	h.writeDraft(w, r, d, err)
 }
 
+type DraftPlanRetry struct {
+	Revision int    `json:"revision"`
+	Option   string `json:"option,omitempty"`
+}
+
+func (h *handler) retryDraftPlan(w http.ResponseWriter, r *http.Request) {
+	var req DraftPlanRetry
+	if err := decodeInto(r, &req); err != nil {
+		write(w, nil, err)
+		return
+	}
+	d, err := h.c.RetryDraftPlanWithSetup(r.Context(), r.PathValue("id"), req.Revision, req.Option, "")
+	h.writeDraft(w, r, d, err)
+}
+
 // RegisterResponse is the draft plus the registration result.
 type RegisterResponse struct {
 	Draft    core.DraftView       `json:"draft"`
@@ -795,7 +817,7 @@ func (h *handler) submitDraft(w http.ResponseWriter, r *http.Request) {
 
 func (h *handler) writeDraft(w http.ResponseWriter, r *http.Request, d core.DraftView, err error) {
 	if err == nil {
-		d.ProviderGuidance = h.c.DraftProviderGuidance(r.Context(), d)
+		h.c.AddDraftProviderReview(r.Context(), &d)
 	}
 	write(w, d, err)
 }
