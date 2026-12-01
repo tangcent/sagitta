@@ -5,8 +5,9 @@
 
 Sagitta is a local-first automation project for turning natural-language requests into inspectable workflows. An LLM helps work out the steps when you create or change a task. A background service then runs the saved workflow when its trigger fires.
 
-**Status** — Available on macOS. Use the CLI, agent skill, or MCP server to
-plan, review, and schedule workflows.
+**Status** — Available on macOS, Linux, and Windows. Use the CLI, agent skill, or MCP server to
+plan, review, and schedule workflows. Code steps need a platform sandbox
+(`sandbox-exec` on macOS, bubblewrap on Linux) and are unavailable on Windows.
 The optional local dashboard shows approved versions, run history, and step
 results. It can pause and resume schedules, run approved workflows, and cancel
 active runs. Workflows can also be created and edited there through the same
@@ -26,11 +27,19 @@ Every install starts from the same base: the Sagitta CLI and its background serv
 
 | Method | How |
 | --- | --- |
-| CLI | Run the macOS shell installer below. |
+| CLI | Run the installer for your platform below. |
 | Agent skill | Install the CLI, then run `sagitta install skills`. |
 | MCP server | Install the CLI, then run `sagitta install mcp`. |
 
-### Install from a macOS terminal
+### Install from a terminal
+
+| Platform | Installer |
+| --- | --- |
+| macOS | `install.sh` (shell) |
+| Linux | `install-unix.sh` (shell) |
+| Windows | `install.ps1` (PowerShell) |
+
+#### macOS
 
 ```sh
 curl -fsSL https://github.com/tangcent/sagitta/releases/latest/download/install.sh | sh
@@ -44,9 +53,48 @@ curl -fsSL https://github.com/tangcent/sagitta/releases/latest/download/install.
 ```
 
 The installer checks the archive checksum and registers the per-user
-background service. You can also [build from source](#development).
-See the [macOS installation guide](docs/install.md) for version-pinned, offline,
-and upgrade instructions.
+launch agent. You can also [build from source](#development).
+
+#### Linux
+
+```sh
+curl -fsSL https://github.com/tangcent/sagitta/releases/latest/download/install-unix.sh | sh
+```
+
+To configure the Sagitta skill and MCP server up front, pass the components:
+
+```sh
+curl -fsSL https://github.com/tangcent/sagitta/releases/latest/download/install-unix.sh | sh -s -- --with skills,mcp
+```
+
+The installer picks the amd64 or arm64 archive, verifies its SHA-256 checksum,
+and installs the CLI in `~/.local/bin` (override with `--bin-dir`). It does not
+register the service on its own: run `sagitta service install` afterwards to
+enable the systemd user unit, then `sagitta service status` to check it. This
+needs a working `systemctl --user`. The data directory is
+`$XDG_DATA_HOME/sagitta`, or `~/.local/share/sagitta` when `XDG_DATA_HOME` is
+unset; `SAGITTA_HOME` overrides it.
+
+#### Windows
+
+Run this in PowerShell:
+
+```powershell
+irm https://github.com/tangcent/sagitta/releases/latest/download/install.ps1 | iex
+```
+
+The installer picks the amd64 or arm64 archive, verifies the SHA-256 checksum
+with `Get-FileHash`, installs `sagitta.exe` under
+`%LOCALAPPDATA%\Programs\Sagitta` (override with `-BinDir`) and adds that
+folder to the user PATH. Reopen the shell afterwards. The data directory is
+`%APPDATA%\Sagitta` (override with `-DataDir`). Register the logon-triggered
+Scheduled Task with `sagitta service install`, then check
+`sagitta service status`. Code steps do not run on Windows; fixed operation
+steps and model steps do.
+
+See the [installation guide](docs/install.md) for pinned versions, upgrades,
+offline installs, local package builds, and how to pass `-With skills,mcp` on
+Windows.
 
 Add the optional components you want after setup.
 
@@ -115,7 +163,10 @@ through the CLI or an agent.
 
 ## Development
 
-Requires Go 1.26. The service stores everything in one directory (default `~/Library/Application Support/Sagitta`, or `$SAGITTA_HOME`, or `--home`).
+Requires Go 1.26. The service stores everything in one directory:
+`~/Library/Application Support/Sagitta` on macOS, `$XDG_DATA_HOME/sagitta` or
+`~/.local/share/sagitta` on Linux, and `%APPDATA%\Sagitta` on Windows. Override
+it with `$SAGITTA_HOME` or `--home`.
 
 ```sh
 go build -o sagitta ./cmd/sagitta
@@ -205,7 +256,11 @@ empty role uses its existing provider default.
 
 ### Model steps
 
-Model steps run unattended in the service and need a model provider. DeepSeek works through its JSON mode. Credentials normally stay where they are: `keychain:SERVICE` reads a generic password from the login keychain (also when the service runs as a launch agent), and `env:NAME` reads a variable from the service's environment (default `env:DEEPSEEK_API_KEY`). An inline token can be supplied with `--key` or typed into the interactive prompt; it is stored unencrypted in Sagitta's local database, separately from the provider list, and never printed by `provider list`, including `--json`. `provider set` keeps a stored token unless you pass a new `--key`, a `--key-ref` or a different `--type`. `provider add --name` refuses a name that already exists.
+Model steps run unattended in the service and need a model provider. DeepSeek works through its JSON mode. Credentials normally stay where they are: `keychain:SERVICE` reads a generic
+password from the platform's credential store — the login keychain on macOS,
+libsecret through `secret-tool` on Linux, and Credential Manager on Windows —
+even when the service runs in the background, and `env:NAME` reads a variable
+from the service's environment (default `env:DEEPSEEK_API_KEY`). An inline token can be supplied with `--key` or typed into the interactive prompt; it is stored unencrypted in Sagitta's local database, separately from the provider list, and never printed by `provider list`, including `--json`. `provider set` keeps a stored token unless you pass a new `--key`, a `--key-ref` or a different `--type`. `provider add --name` refuses a name that already exists.
 
 ```sh
 ./sagitta provider add deepseek                       # prompts for token, lists models, confirms the default
@@ -213,6 +268,11 @@ Model steps run unattended in the service and need a model provider. DeepSeek wo
 security add-generic-password -s sagitta-deepseek -a sagitta -w
 ./sagitta provider set deepseek --type deepseek --key-ref keychain:sagitta-deepseek
 ```
+
+The `security` command above is macOS. On Linux, store the same reference with
+`secret-tool store --label='Sagitta deepseek' service sagitta-deepseek account sagitta`.
+On Windows, use `cmdkey /generic:sagitta:sagitta-deepseek /user:sagitta /pass:...`.
+The same `keychain:` reference works with all three backends.
 
 Several providers of the same type can coexist: repeated `add deepseek` creates `deepseek`, `deepseek-2`, and so on. Without an explicit route, a default role tries them in configuration order when a call fails (not when the call was cancelled or the request itself was rejected, such as an HTTP 400 or a refusal); steps that name a provider explicitly do not switch. After add or remove, an interactive terminal shows the available providers and asks you to confirm the planner and runtime choices. `provider list` shows the assigned roles.
 
@@ -231,7 +291,7 @@ In an interactive terminal, Sagitta can offer the signed-in Codex CLI when a
 workflow needs a default model provider. Ordinary task and history commands
 show a one-time hint when setup needs attention. MCP and the Sagitta skill
 return the same guidance to the calling agent so it can ask the user.
-Use a current Codex CLI and sign in as the macOS user running the service.
+Use a current Codex CLI and sign in as the same user running the service.
 Sagitta passes step instructions and inputs to Codex, which sends them to the
 model using that sign-in. This requires no Sagitta API key. Each call starts a
 fresh, noninteractive session with user configuration, shell tools, web
@@ -252,7 +312,8 @@ sed "s#__FIXTURE__#$PWD/examples/review-requests/fixture.json#" examples/review-
 
 The first run logs the explicit review request and makes one model call for the ambiguous comment. Running it again makes zero model calls, because the task remembers what it handled. Other commands: `task list|show|edit|pause|resume|delete`, `run show|cancel`, `ops list`, `draft list|show`, `provider add|list|remove`, `source list|remove`, and `--json` on any of them. `sagitta help` lists them all.
 
-To keep the service running after the terminal closes, install it as a per-user launch agent (macOS):
+To keep the service running after the terminal closes, install it as a
+per-user service:
 
 ```sh
 ./sagitta service install
@@ -260,7 +321,30 @@ To keep the service running after the terminal closes, install it as a per-user 
 ./sagitta service uninstall
 ```
 
-`sagitta service plist` prints the launch agent definition without installing it.
+The backend depends on the platform: a launch agent on macOS, a systemd user
+unit on Linux (enabled and started with `systemctl --user`), and a
+logon-triggered Scheduled Task on Windows that `service install` also starts
+right away. Each runs `sagitta serve --home DIR` as the current user, restarts
+it if it stops, and writes its log to `DIR/logs/service.log`. In `--json`
+output, `service status` reports the registration as `service_registered` and
+`service install`/`uninstall` report the generated plist, unit, or task XML as
+`definition`, each with `kind` naming the backend (`launch agent`,
+`systemd user service`, or `scheduled task`). The earlier keys
+`launch_agent_loaded` and `plist` are still reported with the same values.
+`sagitta service plist` prints the definition for the current platform without
+installing it; the command name is kept for compatibility.
+
+### Code steps and platform isolation
+
+Code steps run JavaScript in a worker process under an OS sandbox. Sagitta
+refuses a code step when the sandbox is unavailable instead of running it
+unsandboxed:
+
+| Platform | Isolation | Notes |
+| --- | --- | --- |
+| macOS | `sandbox-exec` | Deny-by-default profile shipped with macOS. |
+| Linux | bubblewrap (`bwrap`) | Deny-by-default namespaces; install bubblewrap and enable unprivileged user namespaces. |
+| Windows | none | Code steps are refused; use fixed operation steps or model steps instead. |
 
 To let an agent client create tasks for you, add the skill, the MCP server, or both:
 
@@ -292,7 +376,9 @@ Skills installed for your agents can guide planning too. Store one, and the brie
 ./sagitta skill add ~/.claude/skills/<name>
 ```
 
-Workflows whose code calls GitHub need a GitHub connection. Store a fine-grained token in your keychain and connect it; Sagitta keeps only the reference:
+Workflows whose code calls GitHub need a GitHub connection. Store a fine-grained
+token in the platform credential store (see above for the Linux and Windows
+commands) and connect it; Sagitta keeps only the reference:
 
 ```sh
 security add-generic-password -s sagitta-github -a sagitta -w

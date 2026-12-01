@@ -1,0 +1,84 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+'
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            target: darwin
+          - os: ubuntu-latest
+            target: linux
+          - os: windows-latest
+            target: windows
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      # Keep the existing release test gate on the macOS runner.
+      - if: matrix.target == 'darwin'
+        run: go test ./...
+      - name: Build archives
+        shell: bash
+        run: bash scripts/package.sh "$GITHUB_REF_NAME" dist --os ${{ matrix.target }}
+      - name: macOS install smoke test
+        if: matrix.target == 'darwin'
+        run: bash scripts/test-macos-install.sh "$GITHUB_REF_NAME" dist
+      - name: Name this platform's checksums
+        shell: bash
+        run: mv dist/SHA256SUMS "dist/SHA256SUMS-${{ matrix.target }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sagitta-${{ matrix.target }}
+          path: dist/
+          if-no-files-found: error
+
+  publish:
+    needs: package
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Assemble release assets
+        shell: bash
+        run: |
+          set -eu
+          cd dist
+          rm -f SHA256SUMS-*
+          for script in install.sh install-unix.sh install.ps1; do
+            cp "../scripts/$script" .
+            if [ "$script" = install.ps1 ]; then
+              sed -i "s/__PACKAGED_VERSION__/$GITHUB_REF_NAME/" "$script"
+            else
+              sed -i "s/^packaged_version=$/packaged_version=$GITHUB_REF_NAME/" "$script"
+            fi
+          done
+          archives=$(find . -maxdepth 1 -type f \( -name '*.tar.gz' -o -name '*.zip' \) -printf '%f\n' | sort)
+          [ -n "$archives" ] || { echo 'No release archives were built.' >&2; exit 1; }
+          : > SHA256SUMS
+          for archive in $archives; do
+            sha256sum "$archive" >> SHA256SUMS
+          done
+          cat SHA256SUMS
+      - name: Verify archives and checksums
+        run: bash scripts/test-package.sh "$GITHUB_REF_NAME" dist
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes dist/*

@@ -14,7 +14,6 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -30,7 +29,9 @@ import (
 	"github.com/tangcent/sagitta/internal/launchd"
 	"github.com/tangcent/sagitta/internal/model"
 	"github.com/tangcent/sagitta/internal/ops"
+	"github.com/tangcent/sagitta/internal/platform"
 	"github.com/tangcent/sagitta/internal/service"
+	"github.com/tangcent/sagitta/internal/servicemgr"
 	"github.com/tangcent/sagitta/internal/store"
 	"github.com/tangcent/sagitta/internal/webhook"
 	"github.com/tangcent/sagitta/internal/workflow"
@@ -45,22 +46,10 @@ func (g globals) socket() string {
 	if s := os.Getenv("SAGITTA_SOCKET"); s != "" {
 		return s
 	}
-	return filepath.Join(g.home, "sagitta.sock")
+	return platform.SocketFile(g.home)
 }
 
-func defaultHome() string {
-	if h := os.Getenv("SAGITTA_HOME"); h != "" {
-		return h
-	}
-	home, _ := os.UserHomeDir()
-	if runtime.GOOS == "darwin" {
-		return filepath.Join(home, "Library", "Application Support", "Sagitta")
-	}
-	if x := os.Getenv("XDG_DATA_HOME"); x != "" {
-		return filepath.Join(x, "sagitta")
-	}
-	return filepath.Join(home, ".local", "share", "sagitta")
-}
+func defaultHome() string { return platform.DefaultHome() }
 
 // splitGlobals pulls --home and --json out of args wherever they appear
 // before "--". Arguments after "--" (such as an MCP server's own command
@@ -101,7 +90,7 @@ func splitGlobals(args []string) (globals, []string, error) {
 // splitGlobals pulls them out wherever they appear before --.
 type cli struct {
 	Serve      serveCmd      `cmd:"" help:"run the service in the foreground"`
-	Service    serviceCmd    `cmd:"" help:"manage the per-user launch agent (macOS)"`
+	Service    serviceCmd    `cmd:"" help:"manage the per-user background service"`
 	Task       taskCmd       `cmd:"" help:"manage scheduled tasks"`
 	Run        runCmd        `cmd:"" aliases:"runs" help:"execution history"`
 	Event      eventCmd      `cmd:"" help:"deliver a local listener event"`
@@ -246,6 +235,7 @@ type serveCmd struct {
 	GitHubWebhookRepo   string        `name:"github-webhook-repo" help:"repository whose new PRs the webhook bridge accepts"`
 	GitHubWebhookListen string        `name:"github-webhook-listen" default:"127.0.0.1:47660" help:"loopback address for the GitHub webhook bridge"`
 	WebListen           string        `name:"web-listen" default:"${defaultWebListen}" help:"loopback address for the web dashboard"`
+	LogFile             string        `name:"log-file" help:"append the service log to this file instead of stderr (set by service install on Linux and Windows)"`
 }
 
 func runServe(g globals, c *serveCmd) error {
@@ -258,7 +248,21 @@ func runServe(g globals, c *serveCmd) error {
 	if err := os.Chmod(g.home, 0o700); err != nil {
 		return err
 	}
-	logger := log.New(os.Stderr, "sagitta: ", log.LstdFlags)
+	logOut := io.Writer(os.Stderr)
+	if c.LogFile != "" {
+		if err := os.MkdirAll(filepath.Dir(c.LogFile), 0o700); err != nil {
+			return err
+		}
+		f, err := os.OpenFile(c.LogFile, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+		if err != nil {
+			return fmt.Errorf("--log-file: %w", err)
+		}
+		defer f.Close()
+		logOut = f
+		// Other stderr writes, such as from libraries, go to the same file.
+		os.Stderr = f
+	}
+	logger := log.New(logOut, "sagitta: ", log.LstdFlags)
 
 	var provider model.Provider
 	switch c.Model {
@@ -363,11 +367,11 @@ func runServe(g globals, c *serveCmd) error {
 }
 
 type serviceCmd struct {
-	Install   serviceInstallCmd   `cmd:"" help:"install the launch agent"`
-	Uninstall serviceUninstallCmd `cmd:"" help:"uninstall the launch agent"`
-	Status    serviceStatusCmd    `cmd:"" help:"show whether the launch agent is loaded"`
-	Plist     servicePlistCmd     `cmd:"" help:"print the launch agent's property list"`
-	Label     string              `default:"${defaultLabel}" help:"launch agent label"`
+	Install   serviceInstallCmd   `cmd:"" help:"install the background service"`
+	Uninstall serviceUninstallCmd `cmd:"" help:"uninstall the background service"`
+	Status    serviceStatusCmd    `cmd:"" help:"show whether the background service is registered"`
+	Plist     servicePlistCmd     `cmd:"" help:"print the service definition for this platform"`
+	Label     string              `default:"${defaultLabel}" help:"service name"`
 	Model     string              `default:"config" help:"default runtime model provider for the service"`
 	WebListen string              `name:"web-listen" default:"${defaultWebListen}" help:"loopback address for the web dashboard"`
 }
@@ -389,42 +393,43 @@ func runService(g globals, c *serviceCmd, cmd string) error {
 	if err != nil {
 		return err
 	}
-	a := launchd.Agent{Label: c.Label, Executable: exe, Home: g.home, ExtraArgs: extra}
+	mgr := servicemgr.New(servicemgr.Spec{
+		Label: c.Label, Executable: exe, Home: g.home, Args: extra,
+	})
 	sub := strings.TrimPrefix(cmd, "service ")
 	switch sub {
 	case "plist":
-		fmt.Print(a.Plist())
+		fmt.Print(mgr.Definition())
 		return nil
 	case "install":
-		if runtime.GOOS != "darwin" {
-			return errors.New("launch agents are macOS only; run `sagitta serve` under your service manager")
-		}
-		path, err := a.Install()
+		path, err := mgr.Install()
 		if err != nil {
 			return err
 		}
-		// launchd starts the service without the calling shell's socket override.
-		socket := filepath.Join(a.Home, "sagitta.sock")
+		// The service starts without the calling shell's socket override.
+		socket := platform.SocketFile(g.home)
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
 		if err := waitForService(ctx, socket); err != nil {
-			return fmt.Errorf("launch agent %s did not become ready on %s: %w (see %s)", a.Label, socket, err, filepath.Join(a.Home, "logs", "service.log"))
+			return fmt.Errorf("%s %s did not become ready on %s: %w (see %s)", mgr.Kind(), c.Label, socket, err, mgr.Logs())
 		}
-		return emit(g, map[string]any{"installed": true, "label": a.Label, "plist": path, "socket": socket},
-			fmt.Sprintf("Installed launch agent %s (%s).\nThe service runs at login and restarts if it stops. Socket: %s\n", a.Label, path, socket))
+		return emit(g, map[string]any{"installed": true, "label": c.Label, "kind": mgr.Kind(), "definition": path, "plist": path, "socket": socket},
+			fmt.Sprintf("Installed %s %s (%s).\nThe service runs at login and restarts if it stops. Socket: %s\n", mgr.Kind(), c.Label, path, socket))
 	case "uninstall":
-		path, err := a.Uninstall()
+		path, err := mgr.Uninstall()
 		if err != nil {
 			return err
 		}
-		return emit(g, map[string]any{"installed": false, "label": a.Label, "plist": path},
-			fmt.Sprintf("Removed launch agent %s.\n", a.Label))
+		return emit(g, map[string]any{"installed": false, "label": c.Label, "kind": mgr.Kind(), "definition": path, "plist": path},
+			fmt.Sprintf("Removed %s %s.\n", mgr.Kind(), c.Label))
 	case "status":
-		loaded := runtime.GOOS == "darwin" && a.Loaded()
+		loaded := mgr.Loaded()
 		var health map[string]string
 		_, herr := client.New(g.socket()).Do("GET", "/v1/health", nil, nil, &health)
-		st := map[string]any{"launch_agent_loaded": loaded, "label": a.Label, "socket": g.socket(), "responding": herr == nil}
-		text := fmt.Sprintf("launch agent %s: %v\nservice responding on %s: %v\n", a.Label, yesNo(loaded), g.socket(), yesNo(herr == nil))
+		// launch_agent_loaded and plist (above) are the earlier key names, kept so
+		// existing --json consumers keep working.
+		st := map[string]any{"service_registered": loaded, "launch_agent_loaded": loaded, "label": c.Label, "kind": mgr.Kind(), "socket": g.socket(), "responding": herr == nil}
+		text := fmt.Sprintf("%s %s: %v\nservice responding on %s: %v\n", mgr.Kind(), c.Label, yesNo(loaded), g.socket(), yesNo(herr == nil))
 		return emit(g, st, text)
 	}
 	return fmt.Errorf("unknown service command %q", sub)

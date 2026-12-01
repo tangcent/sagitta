@@ -26,6 +26,25 @@ The MCP server calls the CLI instead of the core directly, so argument handling,
 
 The CLI and the background service form the base layer. The install script and the desktop app both install it. Every other component is an optional layer that the CLI installs and removes:
 
+The base layer is registered with the host's user-level service manager through
+`internal/servicemgr`. Its `Manager` interface exposes install, uninstall,
+status, definition and log-path operations on all three platforms:
+
+| Platform | Backend | Definition |
+| --- | --- | --- |
+| macOS | launchd launch agent | per-user plist |
+| Linux | systemd user unit (`systemctl --user`) | `~/.config/systemd/user/<label>.service` |
+| Windows | Task Scheduler logon task (`schtasks`) | task XML in the data directory |
+
+All three run `sagitta serve --home DIR` as the current user and restart it if
+it stops. `sagitta service install`, `uninstall`, and `status` go through this
+abstraction, and `service plist` prints the definition for the current platform
+without installing it. The JSON output reports `kind`, `definition` and the
+registered state as `service_registered`, so clients can describe the backend
+in a platform-neutral way; the earlier `launch_agent_loaded` and `plist` keys
+are kept alongside them. On Linux and Windows the service is started with
+`--log-file DIR/logs/service.log`, the file launchd already writes on macOS.
+
 | Command | What it installs |
 | --- | --- |
 | `sagitta install web` | Turns on the [web dashboard](#web-dashboard), which the background service serves, and opens it in the browser. |

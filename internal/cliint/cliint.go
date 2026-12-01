@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"github.com/tangcent/sagitta/internal/ops"
+	"github.com/tangcent/sagitta/internal/platform"
 	"github.com/tangcent/sagitta/internal/workflow"
 )
 
@@ -96,16 +97,12 @@ func (in Integration) Setup() []string { return []string{in.Install, in.SignIn} 
 // service's PATH. A launch agent's PATH holds only the system folders, so
 // the usual install locations are searched too.
 func Dirs() []string {
-	dirs := []string{"/opt/homebrew/bin", "/usr/local/bin"}
-	if home, err := os.UserHomeDir(); err == nil {
-		dirs = append(dirs, filepath.Join(home, ".local", "bin"), filepath.Join(home, "bin"))
-	}
-	return dirs
+	home, _ := os.UserHomeDir()
+	return platform.ProgramDirs(home)
 }
 
 func executable(p string) bool {
-	st, err := os.Stat(p)
-	return err == nil && st.Mode().IsRegular() && st.Mode()&0o111 != 0
+	return platform.Executable(p)
 }
 
 // Locate finds program in extra, then on the service's PATH, then in
@@ -113,9 +110,7 @@ func executable(p string) bool {
 func Locate(program string, extra []string) (string, []string) {
 	var looked []string
 	for _, d := range extra {
-		p := filepath.Join(d, program)
-		looked = append(looked, p)
-		if executable(p) {
+		if p, ok := findIn(d, program, &looked); ok {
 			return p, looked
 		}
 	}
@@ -126,19 +121,30 @@ func Locate(program string, extra []string) (string, []string) {
 	}
 	looked = append(looked, program+" on the service's PATH")
 	for _, d := range Dirs() {
-		p := filepath.Join(d, program)
-		looked = append(looked, p)
-		if executable(p) {
+		if p, ok := findIn(d, program, &looked); ok {
 			return p, looked
 		}
 	}
 	return "", looked
 }
 
+// findIn checks each platform file name for program in dir, recording
+// every path it tries.
+func findIn(dir, program string, looked *[]string) (string, bool) {
+	for _, name := range platform.ProgramNames(program) {
+		p := filepath.Join(dir, name)
+		*looked = append(*looked, p)
+		if executable(p) {
+			return p, true
+		}
+	}
+	return "", false
+}
+
 // baseEnv are the service's variables a program gets. Nothing else is
 // passed, so the service's own secrets, such as model API keys or a
 // GH_TOKEN, never reach it, and it uses its own sign-in.
-var baseEnv = []string{"HOME", "USER", "LOGNAME", "LANG", "TMPDIR"}
+var baseEnv = platform.ChildEnvKeys
 
 // Env is the whole environment of a program at path.
 func Env(path string) []string {
@@ -148,13 +154,16 @@ func Env(path string) []string {
 			env = append(env, k+"="+v)
 		}
 	}
+	sep := platform.PathSeparator()
 	dirs := []string{filepath.Dir(path)}
 	if p := os.Getenv("PATH"); p != "" {
 		dirs = append(dirs, p)
+	} else if platform.IsWindows() {
+		dirs = append(dirs, `C:\Windows\System32`, `C:\Windows`)
 	} else {
 		dirs = append(dirs, "/usr/bin:/bin:/usr/sbin:/sbin")
 	}
-	env = append(env, "PATH="+strings.Join(dirs, ":"),
+	env = append(env, "PATH="+strings.Join(dirs, sep),
 		// Never prompt, check for updates or color the output.
 		"GH_PROMPT_DISABLED=1", "GH_NO_UPDATE_NOTIFIER=1", "GH_NO_EXTENSION_UPDATE_NOTIFIER=1", "NO_COLOR=1", "GH_SPINNER_DISABLED=1")
 	return env

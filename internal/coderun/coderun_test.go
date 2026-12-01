@@ -69,7 +69,15 @@ func escapeProbe() {
 }
 
 func needSandbox(t *testing.T) {
-	if runtime.GOOS != "darwin" {
+	t.Helper()
+	switch runtime.GOOS {
+	case "darwin", "linux":
+		if runtime.GOOS == "linux" {
+			if _, err := exec.LookPath("bwrap"); err != nil {
+				t.Skip("Linux code steps require bubblewrap (bwrap): " + err.Error())
+			}
+		}
+	default:
 		t.Skip("code steps run only where platform isolation is available")
 	}
 }

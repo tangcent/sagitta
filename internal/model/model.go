@@ -9,11 +9,14 @@ import (
 	"fmt"
 	"sync"
 
+	"github.com/tangcent/sagitta/internal/platform"
 	"github.com/tangcent/sagitta/internal/schema"
 )
 
 // ErrCredentials identifies a missing credential or a rejected API login.
-var ErrCredentials = errors.New("model credentials need attention")
+// It is the platform package's sentinel so credential errors from either
+// package satisfy the same errors.Is check.
+var ErrCredentials = platform.ErrCredentials
 
 // ErrRequestRejected marks a failure caused by the request itself (a 4xx
 // other than auth or rate limiting, a refusal, a reply cut off by the token

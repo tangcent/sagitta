@@ -1,17 +1,15 @@
 package model
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
-	"os/exec"
 	"strings"
 
 	"github.com/anthropics/anthropic-sdk-go/v2"
 	"github.com/anthropics/anthropic-sdk-go/v2/option"
+	"github.com/tangcent/sagitta/internal/platform"
 )
 
 // DefaultAnthropicModel is used when a provider config names no model.
@@ -67,27 +65,9 @@ func NewAnthropic(name string, cfg AnthropicConfig) (*Anthropic, error) {
 }
 
 // ResolveSecret reads a secret reference. Error messages name the reference,
-// never the value.
+// never the value. The keychain backend is chosen by the build's platform.
 func ResolveSecret(ref string) (string, error) {
-	kind, arg, ok := strings.Cut(ref, ":")
-	if !ok || arg == "" {
-		return "", fmt.Errorf("credential reference %q must be env:NAME or keychain:SERVICE", ref)
-	}
-	switch kind {
-	case "env":
-		v := os.Getenv(arg)
-		if v == "" {
-			return "", fmt.Errorf("%w: credential reference %s: environment variable is not set for the service", ErrCredentials, ref)
-		}
-		return v, nil
-	case "keychain":
-		out, err := exec.Command("security", "find-generic-password", "-s", arg, "-w").Output()
-		if err != nil {
-			return "", fmt.Errorf("%w: credential reference %s: not found in the login keychain (add it with `security add-generic-password -s %s -a sagitta -w`)", ErrCredentials, ref, arg)
-		}
-		return string(bytes.TrimSpace(out)), nil
-	}
-	return "", fmt.Errorf("credential reference %q: unknown kind %q", ref, kind)
+	return platform.ResolveSecret(ref)
 }
 
 // Name implements Provider.
