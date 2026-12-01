@@ -248,6 +248,49 @@
 <section class="panel">
   <h2>Choose a model to plan this workflow</h2>
   <p>Your request is saved in this draft.</p>
+  {{if not .PlannerSetup.Configured}}
+  {{with .Form.ProviderInventory}}
+  <h3>Discovered accounts</h3>
+  {{range .Accounts}}
+  <div>
+    <strong>{{.Provider}}</strong> ({{.Type}})
+    {{if .Error}}<p class="notice">{{.Error}}</p>
+    {{else if .Models}}
+    <details>
+      <summary>Models ({{len .Models}})</summary>
+      <ul>{{range .Models}}<li><code>{{.ID}}</code>{{if not .StructuredOutput}} (structured output unavailable){{end}}</li>{{end}}</ul>
+    </details>
+    {{else}}<p>No models available.</p>{{end}}
+  </div>
+  {{else}}
+  <p>No usable model accounts were found. After signing in to Codex, discover accounts again. To plan this draft with an API key, use Add an API key below.</p>
+  {{end}}
+  {{with .Clients}}
+  <details>
+    <summary>Local sign-in status</summary>
+    <ul>{{range .}}<li>{{.Title}}: {{label .Status}}</li>{{end}}</ul>
+  </details>
+  {{end}}
+  {{end}}
+  {{with .Form.ProviderPreview}}
+  <h3>Proposed model routes</h3>
+  <p>{{.Reason}}</p>
+  <h4>Planning order</h4>
+  <ol>{{range .Routes.Planner}}<li>{{.Provider}} · <code>{{.Model}}</code></li>{{end}}</ol>
+  <h4>Runtime order</h4>
+  <ol>{{range .Routes.Runtime}}<li>{{.Provider}} · <code>{{.Model}}</code></li>{{end}}</ol>
+  <p>Applying these orders changes the defaults for this service and resumes planning this draft.</p>
+  {{end}}
+  <form class="actions" method="post" action="/drafts/{{.Draft.DraftID}}/provider-routes">
+    <input type="hidden" name="revision" value="{{.Draft.Revision}}">
+    {{if .Form.ProviderPreview}}
+    <input type="hidden" name="preview" value="{{.Form.ProviderPreviewID}}">
+    <button class="primary" type="submit" name="action" value="apply">Apply routes and continue planning</button>
+    {{end}}
+    <button type="submit" name="action" value="discover">Discover accounts</button>
+    <button type="submit" name="action" value="preview">Preview routes</button>
+  </form>
+  {{end}}
   {{if or .PlannerSetup.Configured .PlannerSetup.Option}}
   <form class="actions" method="post" action="/drafts/{{.Draft.DraftID}}/retry-plan">
     <input type="hidden" name="revision" value="{{.Draft.Revision}}">

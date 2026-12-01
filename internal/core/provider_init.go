@@ -60,6 +60,11 @@ type pendingProviderInit struct {
 
 const providerInitPreviewTTL = 30 * time.Minute
 
+var (
+	errNoEligibleRouteModel = errf(CodeInvalid, "no eligible model found; run sagitta provider inventory to check account access")
+	errRouteSettingsChanged = errf(CodeConflict, "provider settings changed during setup; run provider init again")
+)
+
 // InitializeProviders discovers accounts, asks a capable verified model for a
 // route proposal and optionally applies both orders together. Apply reuses
 // the latest preview when it still matches the current settings.
@@ -80,28 +85,35 @@ func (c *Core) InitializeProviders(ctx context.Context, apply bool) (ProviderIni
 		}
 		c.providerSettingsMu.Unlock()
 	}
-	inventory, configs, err := c.discoverProviderModels(ctx, before)
+	pending, err := c.buildProviderInit(ctx, before)
 	if err != nil {
-		return ProviderInitialization{}, err
-	}
-	result := ProviderInitialization{Inventory: inventory}
-	candidates := routingCandidates(inventory)
-	if len(candidates) == 0 {
-		return result, errf(CodeInvalid, "no eligible model found; run sagitta provider inventory to check account access")
-	}
-	proposed := before
-	proposed.Providers = configs
-	result.Bootstrap, result.Routes, result.Reason, err = c.planProviderRoutes(ctx, proposed, candidates)
-	if err != nil {
-		return result, err
+		return pending.result, err
 	}
 	c.providerSettingsMu.Lock()
 	defer c.providerSettingsMu.Unlock()
 	if !apply {
-		c.providerInit = &pendingProviderInit{before: before, configs: configs, result: result, expires: c.now().Add(providerInitPreviewTTL)}
-		return result, nil
+		c.providerInit = &pending
+		return pending.result, nil
 	}
-	return c.applyProviderInit(before, configs, result)
+	return c.applyProviderInit(before, pending.configs, pending.result)
+}
+
+func (c *Core) buildProviderInit(ctx context.Context, before ProviderSettings) (pendingProviderInit, error) {
+	inventory, configs, err := c.discoverProviderModels(ctx, before)
+	pending := pendingProviderInit{before: before, configs: configs, result: ProviderInitialization{Inventory: inventory}}
+	if err != nil {
+		return pending, err
+	}
+	candidates := routingCandidates(inventory)
+	if len(candidates) == 0 {
+		return pending, errNoEligibleRouteModel
+	}
+	proposed := before
+	proposed.Providers = configs
+	result := &pending.result
+	result.Bootstrap, result.Routes, result.Reason, err = c.planProviderRoutes(ctx, proposed, candidates)
+	pending.expires = c.now().Add(providerInitPreviewTTL)
+	return pending, err
 }
 
 // applyProviderInit saves a proposal built from before. The caller holds
@@ -112,7 +124,7 @@ func (c *Core) applyProviderInit(before ProviderSettings, configs []ProviderConf
 		return result, err
 	}
 	if !reflect.DeepEqual(before, current) {
-		return result, errf(CodeConflict, "provider settings changed during setup; run provider init again")
+		return result, errRouteSettingsChanged
 	}
 	// Keep all configured accounts. Add a discovered account only when the
 	// accepted proposal uses it.

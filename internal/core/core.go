@@ -100,6 +100,7 @@ type Core struct {
 	providerSettingsMu sync.Mutex
 	providerUI         providerUI
 	providerInit       *pendingProviderInit
+	draftProviderInit  *draftProviderInit
 	mu                 sync.Mutex
 	active             map[string]context.CancelFunc
 	wg                 sync.WaitGroup

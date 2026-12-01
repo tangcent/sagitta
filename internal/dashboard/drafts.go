@@ -41,17 +41,20 @@ const (
 )
 
 type draftForm struct {
-	Title           string
-	Action          string
-	PlanAction      string
-	DraftID         string
-	Revision        int
-	Request         string
-	RequestReadOnly bool
-	Workflow        string
-	Summary         string
-	Error           string
-	Back            string
+	Title             string
+	Action            string
+	PlanAction        string
+	DraftID           string
+	Revision          int
+	Request           string
+	RequestReadOnly   bool
+	Workflow          string
+	Summary           string
+	ProviderInventory *core.ProviderInventory
+	ProviderPreview   *core.ProviderInitialization
+	ProviderPreviewID string
+	Error             string
+	Back              string
 }
 
 type draftPage struct {
