@@ -6,8 +6,8 @@
 // output unchanged, so an MCP client and an agent using the CLI directly
 // (through the Sagitta skill) see the same draft responses and the same
 // next_action, and share the core's revision checks. Free text goes in
-// --flag=value form and identifiers are checked, so no argument can be
-// read as another flag.
+// --flag=value form or behind a -- separator. Other positional identifiers
+// are checked before being passed to the CLI.
 package mcp
 
 import (

@@ -200,9 +200,29 @@ func TestAgentEntryPoints(t *testing.T) {
 		t.Fatalf("draft_register: %v", reg)
 	}
 
-	run, ok := cli("task", "run", taskID, "--wait")
-	if !ok || run["status"] != "succeeded" || !gh.Merged() {
-		t.Fatalf("run: %v, merged %v", run, gh.Merged())
+	task, isErr := m.tool("task_show", map[string]any{"task": taskID})
+	if isErr || task["id"] != taskID || task["definition"] == nil {
+		t.Fatalf("task_show: %v", task)
+	}
+	if v, isErr := m.tool("task_show", map[string]any{"task": "--unknown task"}); !isErr || v["error"].(map[string]any)["code"] != "not_found" {
+		t.Fatalf("task_show with name beginning with a dash: %v", v)
+	}
+	started, isErr := m.tool("task_run", map[string]any{"task": taskID})
+	runID, _ := started["id"].(string)
+	if isErr || runID == "" || started["task_id"] != taskID {
+		t.Fatalf("task_run: %v", started)
+	}
+	var run map[string]any
+	for deadline := time.Now().Add(10 * time.Second); ; {
+		run, isErr = m.tool("run_show", map[string]any{"run_id": runID})
+		if isErr || run["finished_at"] != nil || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if isErr || run["id"] != runID || run["status"] != "succeeded" || run["steps"] == nil ||
+		run["model_calls"] != float64(0) || !gh.Merged() {
+		t.Fatalf("run_show: %v, merged %v", run, gh.Merged())
 	}
 	if raw, _ := json.Marshal(run); strings.Contains(string(raw), "ghp_e2e_secret") || strings.Contains(serveLog.String(), "ghp_e2e_secret") {
 		t.Fatal("the token reached the run record or the service log")
@@ -231,7 +251,7 @@ func TestAgentEntryPoints(t *testing.T) {
 	b, _ := json.Marshal(wf)
 	os.WriteFile(wfFile, b, 0o600)
 
-	d, ok = cli("draft", "create", "--planner", "agent", "--request=merge acme/app#42 when green, again")
+	d, ok := cli("draft", "create", "--planner", "agent", "--request=merge acme/app#42 when green, again")
 	if !ok {
 		t.Fatalf("draft create: %v", d)
 	}

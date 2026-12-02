@@ -4,15 +4,16 @@ package mcp
 const Instructions = `Sagitta plans a task once and then runs it on a schedule without an agent. Work through a draft:
 1. draft_create with the user's request. Every draft response has draft_id, revision, state and next_action.
 2. Follow next_action.type:
-   - plan: call draft_brief, plan the workflow yourself following its guide, and call draft_submit.
-   - choose: ask the user next_action.message (with next_action.options) and send the reply with draft_answer.
+   - plan: call draft_brief and follow its guide. If the workflow needs an entry from the brief's installable list, call draft_require with its name and why it is needed. Otherwise plan the workflow and call draft_submit.
+   - choose with candidates: ask which dependency to install, then call draft_decide with choose (or decline).
+   - choose without candidates: ask the user next_action.message (with next_action.options) and send the reply with draft_answer.
    - install: tell the user what next_action.install is, why the task needs it, and the two places it can go (installs: only for Sagitta, or system-wide) with their commands. Run the commands only if the user approves; then call draft_recheck. If they decline, call draft_decide with decline.
-   - choose with candidates: ask which candidate to install, then call draft_decide with choose (or decline).
    - sign_in: tell the user which connections to sign in to, using next_action.connections (reason, setup_url and the setup commands they run themselves). Never ask for or handle the credential. When they say they are done, call draft_recheck.
    - review: show the user the review (trigger, steps, effects, code) and ask for approval. Call draft_register only after they approve. Before a draft_test that can write outside Sagitta, show the effects and obtain explicit approval for that test, then pass allow_writes and the reviewed revision.
    - none: nothing to do.
 3. Always pass the revision from the latest response. A stale_revision error carries the current draft in error.current; show it to the user and continue from it.
-4. If a draft reports provider_guidance, show the issue in its message to the user before testing or registering it. If codex_path is present, ask whether to use the signed-in Codex CLI as Sagitta's default runtime for model steps. Only after explicit approval, pass that unchanged guidance object to provider_use_codex. Then check the draft again. A provider named explicitly in a workflow is never switched by this action. If a model run or test failed, report its error and use provider_check to get current setup guidance.`
+4. If a draft reports provider_guidance, show the issue in its message to the user before testing or registering it. If codex_path is present, ask whether to use the signed-in Codex CLI as Sagitta's default runtime for model steps. Only after explicit approval, pass that unchanged guidance object to provider_use_codex. Then check the draft again. A provider named explicitly in a workflow is never switched by this action. If a model run or test failed, report its error and use provider_check to get current setup guidance.
+5. For registered tasks, use task_show for the approved workflow. If the user asks to run an approved task now, call task_run. Use the returned run ID (or find it with run_list) and call run_show for step results and model usage.`
 
 type param struct {
 	Name, Type, Description string
@@ -24,6 +25,8 @@ type tool struct {
 	Name, Title, Description string
 	Params                   []param
 	ReadOnly                 bool
+	OpenWorld                bool
+	Destructive              bool
 	Build                    func(a *argReader) []string
 }
 
@@ -47,7 +50,7 @@ func (t *tool) schema() map[string]any {
 }
 
 func (t *tool) annotations() map[string]any {
-	return map[string]any{"title": t.Title, "readOnlyHint": t.ReadOnly, "destructiveHint": false, "openWorldHint": false}
+	return map[string]any{"title": t.Title, "readOnlyHint": t.ReadOnly, "destructiveHint": t.Destructive, "openWorldHint": t.OpenWorld}
 }
 
 func lookup(name string) *tool {
@@ -62,6 +65,7 @@ func lookup(name string) *tool {
 var (
 	pDraft    = param{Name: "draft_id", Type: "string", Description: "the draft's ID", Required: true}
 	pRevision = param{Name: "revision", Type: "integer", Description: "the revision from the latest draft response", Required: true}
+	pTask     = param{Name: "task", Type: "string", Description: "registered task ID or name", Required: true}
 )
 
 var tools = []tool{
@@ -101,7 +105,7 @@ var tools = []tool{
 		Params:      []param{pDraft},
 		Build:       func(a *argReader) []string { return []string{"draft", "show", a.id("draft_id")} }},
 	{Name: "draft_brief", Title: "Read the planning brief", ReadOnly: true,
-		Description: "For next_action plan: the guide, operation and tool catalog, sources and conversation you need to write the workflow.",
+		Description: "For next_action plan: read the guide, catalog, sources and conversation. If the workflow needs an entry from installable, call draft_require with its name and why it is needed.",
 		Params:      []param{pDraft},
 		Build:       func(a *argReader) []string { return []string{"draft", "brief", a.id("draft_id")} }},
 	{Name: "draft_submit", Title: "Submit a planned workflow",
@@ -202,6 +206,14 @@ var tools = []tool{
 	{Name: "task_list", Title: "List tasks", ReadOnly: true,
 		Description: "List registered tasks with their schedule and next run.",
 		Build:       func(a *argReader) []string { return []string{"task", "list"} }},
+	{Name: "task_show", Title: "Show a task", ReadOnly: true,
+		Description: "Show the registered task, its current approved workflow, version, and trigger.",
+		Params:      []param{pTask},
+		Build:       func(a *argReader) []string { return []string{"task", "show", "--", a.str("task", true)} }},
+	{Name: "task_run", Title: "Run an approved task now", OpenWorld: true, Destructive: true,
+		Description: "Start the task's current approved workflow now, including any external effects it defines. Call only if the user asks to run it. Returns a run ID for run_show.",
+		Params:      []param{pTask},
+		Build:       func(a *argReader) []string { return []string{"task", "run", "--", a.str("task", true)} }},
 	{Name: "run_list", Title: "List runs", ReadOnly: true,
 		Description: "List recent runs, optionally for one task.",
 		Params:      []param{{Name: "task", Type: "string", Description: "task ID or name"}},
@@ -212,4 +224,8 @@ var tools = []tool{
 			}
 			return args
 		}},
+	{Name: "run_show", Title: "Show run details", ReadOnly: true,
+		Description: "Inspect a run by ID, including its status, step results and model usage when available.",
+		Params:      []param{{Name: "run_id", Type: "string", Description: "run ID from task_run or run_list", Required: true}},
+		Build:       func(a *argReader) []string { return []string{"run", "show", a.id("run_id")} }},
 }

@@ -68,7 +68,7 @@ Decisions made while implementing:
 - A code step or tool lists the integrations it uses in `permissions.connections`. The service adds the credential to that step's requests to the integration's host, replacing any value the code set, and removes it on a redirect to another host. The code never sees it, and run records name the connection, not the credential. Review shows each use.
 - A draft whose workflow uses a connection that is not signed in waits in `needs_input` with a `sign_in` action. The action lists each connection, why it is not signed in (not set up, refused by the integration, or credential not found), where to create the credential, and the commands that store and connect it. After the user signs in, `sagitta draft recheck <draft> --revision N` checks again and moves the same draft back to review. Registration checks again too, so a connection removed after review sends the draft back to `sign_in`. Runs whose connection was removed fail before the code starts, with the reason.
 - The CI-merge example now uses the GitHub connection, so it works with private repositories. Tests cover the whole loop against the fake GitHub, which requires the token: waiting for a sign-in, a refused token, a stale recheck, signing out after review, a run that sends the token without the run record holding it, and a run after sign-out.
-- The agent entry points are in place. `sagitta mcp` is a stdio MCP server ([internal/mcp](../internal/mcp)) whose tools cover the draft loop (`draft_create`, `draft_brief`, `draft_submit`, `draft_answer`, `draft_recheck`, `draft_test`, `draft_register`, `draft_show`), connections, tasks and runs. Each tool call runs the CLI with `--json` and returns its output as the tool's structured result. The Sagitta skill ([skills/sagitta/SKILL.md](../skills/sagitta/SKILL.md)) tells an agent how to drive the same loop with the CLI directly. `sagitta install skills` writes the skill into an agent client's skills folder, and `sagitta install mcp` prints the commands that add the server to Claude Code and Codex.
+- The agent entry points are in place. `sagitta mcp` is a stdio MCP server ([internal/mcp](../internal/mcp)) whose tools cover the draft loop (`draft_create`, `draft_brief`, `draft_submit`, `draft_require`, `draft_decide`, `draft_answer`, `draft_recheck`, `draft_test`, `draft_register`, `draft_show`), connections, task listing, inspection and manual runs (`task_list`, `task_show`, `task_run`), and run history and details (`run_list`, `run_show`). Each tool call runs the CLI with `--json` and returns its output as the tool's structured result. The Sagitta skill ([skills/sagitta/SKILL.md](../skills/sagitta/SKILL.md)) tells an agent how to drive the same loop with the CLI directly. `sagitta install skills` writes the skill into an agent client's skills folder, and `sagitta install mcp` prints the commands that add the server to Claude Code and Codex.
 - A test checks the stage 4 exit criterion with the real binary and service against the fake GitHub ([cmd/sagitta/agents_test.go](../cmd/sagitta/agents_test.go)). Over MCP, the agent plans a draft and gets a `sign_in` action. The user signs in with the CLI, and the agent rechecks and registers the same draft, whose run merges the pull request. The user then signs out, and the same loop runs again through the CLI the way the skill describes. On both paths a recheck with an old revision is refused with `stale_revision` and the current draft. The token never appears in the run record or the service log.
 - Outbound MCP tools are in place ([internal/mcpclient](../internal/mcpclient), [internal/mcptools](../internal/mcptools)). `sagitta mcp-server add <name> [--env NAME=keychain:SERVICE] -- <command> [args...]` starts a stdio MCP server, lists its tools and registers them as server version 1. Each tool becomes the operation `mcp.<server>.<tool>@<version>`, so workflows pin it and drafts find it in the brief. `mcp-server review` shows the tools without registering anything. `refresh` adds a version when the server's tools changed, `remove` takes the server out of the catalog, and `list|show` display servers.
 - Review marks each MCP step as starting that server, with its command, as the user and outside the code sandbox. It also shows the server's own read-only or destructive claim for the tool. Core accounts for possible writes from every unsandboxed MCP operation in workflow review and run records. A draft test needs explicit approval for the reviewed revision before it can invoke one. The planning brief shows operation metadata and omits launch commands and revoked operations.
@@ -260,18 +260,25 @@ discovered eight models, previewed and applied both routes, and returned to
 draft `d_f0a1a211a556` in Ready for Review. The browser trial of a single
 `result.log@1` step succeeded with zero runtime model calls.
 
-Interactive Skill and MCP runs in real agent hosts and native desktop
-acceptance remain open.
+On December 1, 2026, real Codex sessions exercised the installed Skill and
+the stdio MCP server against isolated Sagitta data. Both surfaced the missing
+Fetch dependency with installation choices and a recheck or decline action.
+Both declined installation, continued the same draft as a manual logging
+fixture, trialed and registered it, and inspected a successful run with zero
+model calls. The MCP session used `task_show`, `task_run`, and `run_show`
+with Codex's normal approval flow for the manual run.
+
+Claude Code and native desktop acceptance remain open.
 
 ### Next implementation slice
 
 1. Use the isolated lifecycle check as the baseline for entry-point
    acceptance. Record interactive checks separately from automated CLI,
    Web handler, package, and MCP protocol checks.
-2. Address blocking Skill and MCP gaps, starting with clear next actions
-   and detailed run inspection. Repeat acceptance in the actual hosts.
-   Then validate the minimal desktop entry point against the same shared
-   state and background execution checks.
+2. Repeat the Skill and MCP lifecycle in Claude Code and verify the
+   installed-dependency recheck and external-write approval paths in agent
+   hosts. Then validate the minimal desktop entry point against the same
+   shared-state and background execution checks.
 
 ## Later routing milestones
 
