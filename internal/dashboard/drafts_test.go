@@ -327,6 +327,11 @@ func TestDashboardNaturalLanguagePlanning(t *testing.T) {
 }
 
 func TestDashboardProviderSetupAndRetry(t *testing.T) {
+	t.Run("single planner", func(t *testing.T) { testDashboardProviderSetup(t, false) })
+	t.Run("route preview", func(t *testing.T) { testDashboardProviderSetup(t, true) })
+}
+
+func testDashboardProviderSetup(t *testing.T, useRoutes bool) {
 	dir := t.TempDir()
 	st, err := store.Open(filepath.Join(dir, "sagitta.db"))
 	if err != nil {
@@ -362,7 +367,12 @@ esac
 			}},
 		},
 	}
-	fake := &model.Fake{Replies: []string{plannerReply("ready", "A manual task with a conditional model step.", "", nil, &def)}}
+	plan := plannerReply("ready", "A manual task with a conditional model step.", "", nil, &def)
+	proposal := `{"planner":[{"provider":"codex","model":"codex-fixture"}],"runtime":[{"provider":"codex","model":"codex-fixture"}],"reason":"Use the available account."}`
+	fake := &model.Fake{Replies: []string{plan}}
+	if useRoutes {
+		fake.Replies = []string{proposal, proposal, proposal, plan}
+	}
 	c := core.New(core.Config{Store: st, Ops: ops.Builtin(), CLIDirs: []string{dir}, Providers: map[string]model.Provider{"codex": fake}})
 	defer c.Wait()
 	const origin = "http://127.0.0.1:47659"
@@ -415,6 +425,15 @@ esac
 	if strings.Contains(page, "Planner needs an answer") {
 		t.Fatal("missing planner is displayed as a question")
 	}
+	if useRoutes {
+		missing := revision(waiting)
+		missing.Set("action", "preview")
+		page := request(http.MethodPost, path+"/provider-routes", missing, http.StatusBadRequest).Body.String()
+		if !strings.Contains(page, "After signing in to Codex, discover accounts again.") ||
+			!strings.Contains(page, "To plan this draft with an API key") || fake.Calls() != 0 {
+			t.Fatal("missing accounts should offer separate sign-in and API-key recovery paths")
+		}
+	}
 	request(http.MethodPost, path+"/retry-plan", revision(waiting), http.StatusSeeOther)
 	again := load()
 	if !again.NextAction.PlannerSetup || len(again.Conversation) != 1 || fake.Calls() != 0 {
@@ -438,37 +457,97 @@ esac
 	stale := revision(waiting)
 	stale.Set("planner", "codex")
 	request(http.MethodPost, path+"/retry-plan", stale, http.StatusConflict)
-	accepted := revision(again)
-	accepted.Set("planner", "codex")
-	retried := request(http.MethodPost, path+"/retry-plan", accepted, http.StatusSeeOther)
+	var retried *httptest.ResponseRecorder
+	wantCalls := 1
+	if useRoutes {
+		action := revision(again)
+		action.Set("action", "discover")
+		page = request(http.MethodPost, path+"/provider-routes", action, http.StatusOK).Body.String()
+		if !strings.Contains(page, "Discovered accounts") || !strings.Contains(page, "codex-fixture") || fake.Calls() != 0 {
+			t.Fatal("discovery should show model IDs without invoking a model")
+		}
+		action.Set("action", "apply")
+		request(http.MethodPost, path+"/provider-routes", action, http.StatusConflict)
+		action.Set("action", "preview")
+		previewID := func() string {
+			t.Helper()
+			page := request(http.MethodPost, path+"/provider-routes", action, http.StatusOK).Body.String()
+			if !strings.Contains(page, "Planning order") || !strings.Contains(page, "Runtime order") || !strings.Contains(page, "Use the available account.") {
+				t.Fatal("preview should show both orders and the reason")
+			}
+			_, tail, ok := strings.Cut(page, `name="preview" value="`)
+			token, _, _ := strings.Cut(tail, `"`)
+			if !ok || token == "" {
+				t.Fatal("preview ID is missing")
+			}
+			return token
+		}
+		older, current := previewID(), previewID()
+		unchanged, err := c.Providers()
+		if err != nil || len(unchanged.Routes.Planner) != 0 || len(unchanged.Routes.Runtime) != 0 || load().Revision != again.Revision {
+			t.Fatalf("preview saved settings or advanced the draft: %+v, %v", unchanged, err)
+		}
+		action.Set("action", "apply")
+		action.Set("preview", older)
+		request(http.MethodPost, path+"/provider-routes", action, http.StatusConflict)
+		stale := revision(waiting)
+		stale.Set("action", "apply")
+		stale.Set("preview", current)
+		request(http.MethodPost, path+"/provider-routes", stale, http.StatusConflict)
+		action.Set("preview", current)
+		if _, err := c.SetProvider(core.ProviderConfig{Name: "another-runtime", Type: "deepseek", APIKeyRef: "env:SAGITTA_TEST_RUNTIME_KEY"}, false, true); err != nil {
+			t.Fatal(err)
+		}
+		page = request(http.MethodPost, path+"/provider-routes", action, http.StatusConflict).Body.String()
+		if !strings.Contains(page, "Provider settings changed. Preview routes again") || fake.Calls() != 2 {
+			t.Fatal("changed settings should require a fresh preview without calling the planner")
+		}
+		action.Set("action", "preview")
+		current = previewID()
+		action.Set("action", "apply")
+		action.Set("preview", current)
+		retried = request(http.MethodPost, path+"/provider-routes", action, http.StatusSeeOther)
+		wantCalls = 4
+	} else {
+		accepted := revision(again)
+		accepted.Set("planner", "codex")
+		retried = request(http.MethodPost, path+"/retry-plan", accepted, http.StatusSeeOther)
+	}
 	if retried.Header().Get("Location") != path {
 		t.Fatalf("retry redirected away from the original draft: %s", retried.Header().Get("Location"))
 	}
 	ready := load()
 	after, err := c.Providers()
-	if err != nil || after.Runtime != before.Runtime || len(after.Routes.Runtime) != 0 ||
-		len(after.Routes.Planner) != 1 || after.Routes.Planner[0] != (model.Selection{Provider: "codex", Model: "codex-fixture"}) {
+	target := model.Selection{Provider: "codex", Model: "codex-fixture"}
+	if err != nil || len(after.Routes.Planner) != 1 || after.Routes.Planner[0] != target {
 		t.Fatalf("unexpected settings after setup: %+v, %v", after, err)
 	}
 	if ready.State != store.DraftReadyForReview || ready.NextAction.PlannerSetup || ready.Definition == nil || ready.Definition.Name != def.Name {
 		t.Fatalf("retried draft: %+v", ready)
 	}
-	if fake.Calls() != 1 {
-		t.Fatalf("planner calls: %d", fake.Calls())
+	if useRoutes {
+		if len(after.Routes.Runtime) != 1 || after.Routes.Runtime[0] != target {
+			t.Fatalf("runtime route did not match the preview: %+v", after.Routes)
+		}
+	} else if after.Runtime != before.Runtime || len(after.Routes.Runtime) != 0 {
+		t.Fatalf("single-planner setup changed runtime settings: %+v", after)
+	}
+	if fake.Calls() != wantCalls {
+		t.Fatalf("model calls: %d, want %d", fake.Calls(), wantCalls)
 	}
 	var input planner.Input
-	if err := json.Unmarshal(fake.Requests[0].Input, &input); err != nil || input.Request != original || len(input.Conversation) != 0 {
+	if err := json.Unmarshal(fake.Requests[wantCalls-1].Input, &input); err != nil || input.Request != original || len(input.Conversation) != 0 {
 		t.Fatalf("retried planner input: %+v, %v", input, err)
 	}
 
 	page = request(http.MethodGet, path, nil, http.StatusOK).Body.String()
-	if !strings.Contains(page, "Model steps use <strong>runtime</strong>") || !strings.Contains(page, "Runtime model setup") || !strings.Contains(page, "SAGITTA_TEST_RUNTIME_KEY") ||
-		strings.Index(page, "Runtime model setup") > strings.Index(page, "Test workflow") {
+	if !useRoutes && (!strings.Contains(page, "Model steps use <strong>runtime</strong>") || !strings.Contains(page, "Runtime model setup") || !strings.Contains(page, "SAGITTA_TEST_RUNTIME_KEY") ||
+		strings.Index(page, "Runtime model setup") > strings.Index(page, "Test workflow")) {
 		t.Fatal("missing runtime setup should be shown before the test action")
 	}
 	page = request(http.MethodPost, path+"/test", revision(ready), http.StatusOK).Body.String()
-	if !strings.Contains(page, "Test result") || !strings.Contains(page, "succeeded") {
-		t.Fatal("runtime guidance should still allow a test that skips the model step")
+	if !strings.Contains(page, "Test result") || !strings.Contains(page, "succeeded") || fake.Calls() != wantCalls {
+		t.Fatal("trial should succeed with no additional model calls")
 	}
 }
 

@@ -212,10 +212,13 @@ revision. Every test starts from empty task state and discards it afterward.
 
 ### Connect a model when you first need one
 
-Open the dashboard and select **Plan workflow** on a new draft. If Codex is
-signed in, select **Use Codex to plan this workflow**. Sagitta remembers the
-account and continues the draft. You can also sign in with `codex login` or
-add a Claude or DeepSeek API key from the draft. An interactive
+Open the dashboard and select **Plan workflow** on a new draft. If planning
+needs an account, select **Discover accounts** to see the service's available
+accounts and models. **Preview routes** shows the proposed Planner and Runtime
+orders. Review them, then select **Apply routes and continue planning** to save
+the defaults and resume the same draft. If an account is missing, the draft
+shows how to sign in with `codex login` or add a Claude or DeepSeek API key.
+You can also choose a detected account for planning only. An interactive
 `sagitta draft create` can offer a detected account in the terminal.
 
 The planner writes workflow drafts. A workflow only needs a runtime account
