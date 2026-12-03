@@ -116,15 +116,9 @@ try {
     }
     Write-Host "Sagitta $Version installed at $target."
 
-    if ($claudeCli -and $addSkills) {
-        $skillDir = Join-Path $env:USERPROFILE '.claude\skills'
-        if ($env:CLAUDE_CONFIG_DIR) { $skillDir = Join-Path $env:CLAUDE_CONFIG_DIR 'skills' }
-        & $target install skills --dir $skillDir
-        if ($LASTEXITCODE -ne 0) { throw 'Could not install the Claude Code skill.' }
-    }
-    if ($codexCli -and $addSkills) {
-        & $target install skills --dir (Join-Path $env:USERPROFILE '.agents\skills')
-        if ($LASTEXITCODE -ne 0) { throw 'Could not install the Codex skill.' }
+    if ($addSkills) {
+        & $target install skills
+        if ($LASTEXITCODE -ne 0) { throw 'Could not install the Sagitta skill.' }
     }
     if ($claudeCli -and $addMcp) {
         & $claudeCli mcp add --scope user sagitta -- $target --home $DataDir mcp
