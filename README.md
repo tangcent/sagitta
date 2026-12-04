@@ -352,7 +352,7 @@ unsandboxed:
 To let an agent client create tasks for you, add the skill, the MCP server, or both:
 
 ```sh
-./sagitta install skills      # writes ~/.claude/skills/sagitta/SKILL.md; --dir for another client
+./sagitta install skills      # writes ~/.agents/skills/sagitta; Claude Code's folder links to it; --dir for another client
 ./sagitta install mcp         # prints the command that adds the server to Claude Code or Codex
 ```
 

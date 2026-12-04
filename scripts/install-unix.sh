@@ -152,13 +152,9 @@ mv -f "$work/sagitta" "$executable"
 installed=0
 printf 'Sagitta %s installed at %s.\n' "$version" "$executable"
 
-if [ -n "$claude_cli" ] && [ "$add_skills" -eq 1 ]; then
-    "$executable" install skills --dir "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills" ||
-        fail 'could not install the Claude Code skill'
-fi
-if [ -n "$codex_cli" ] && [ "$add_skills" -eq 1 ]; then
-    "$executable" install skills --dir "$HOME/.agents/skills" ||
-        fail 'could not install the Codex skill'
+if [ "$add_skills" -eq 1 ]; then
+    "$executable" install skills ||
+        fail 'could not install the Sagitta skill'
 fi
 
 if [ -n "$claude_cli" ] && [ "$add_mcp" -eq 1 ]; then

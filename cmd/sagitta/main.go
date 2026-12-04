@@ -111,14 +111,12 @@ type cli struct {
 
 func newCLI() (*cli, *kong.Kong, error) {
 	root := &cli{}
-	home, _ := os.UserHomeDir()
 	p, err := kong.New(root,
 		kong.Name("sagitta"),
 		kong.Description("Global flags, which may appear anywhere before --: --home DIR, --json."),
 		kong.Vars{
 			"defaultLabel":     launchd.DefaultLabel,
 			"defaultWebListen": dashboard.Address,
-			"defaultSkillsDir": filepath.Join(home, ".claude", "skills"),
 		},
 	)
 	if err != nil {
