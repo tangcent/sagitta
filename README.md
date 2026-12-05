@@ -352,8 +352,8 @@ unsandboxed:
 To let an agent client create tasks for you, add the skill, the MCP server, or both:
 
 ```sh
-./sagitta install skills      # writes ~/.agents/skills/sagitta; Claude Code's folder links to it; --dir for another client
-./sagitta install mcp         # prints the command that adds the server to Claude Code or Codex
+./sagitta install skills      # writes ~/.agents/skills/sagitta and links it into detected clients; --dir for another client
+./sagitta install mcp         # prints the command that adds the server to Claude Code, Codex or TRAE
 ```
 
 Workflows can also call the tools of an MCP server you register. Review the tools first, then add the server. It runs as you, outside the code sandbox, whenever a task calls one of its tools:
