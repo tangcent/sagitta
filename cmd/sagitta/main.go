@@ -107,6 +107,8 @@ type cli struct {
 	Install    installCmd    `cmd:"" help:"install optional components"`
 	Uninstall  uninstallCmd  `cmd:"" help:"uninstall optional components"`
 	Web        webCmd        `cmd:"" help:"manage the local dashboard"`
+	Version    versionCmd    `cmd:"" help:"print the CLI version"`
+	Update     updateCmd     `cmd:"" help:"install the latest release over this executable"`
 }
 
 func newCLI() (*cli, *kong.Kong, error) {
@@ -188,6 +190,10 @@ func main() {
 		err = runUninstall(g, &root.Uninstall)
 	case "web open":
 		err = runWeb(g, &root.Web)
+	case "version":
+		err = runVersion(g)
+	case "update":
+		err = runUpdate(g, &root.Update)
 	default:
 		err = fmt.Errorf("unknown command %q", cmdPath)
 	}

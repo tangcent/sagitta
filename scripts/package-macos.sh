@@ -22,7 +22,8 @@ trap 'exit 143' TERM
 cd "$repo"
 
 for arch in arm64 amd64; do
-    CGO_ENABLED=0 GOOS=darwin GOARCH=$arch go build -trimpath -o "$build/sagitta" ./cmd/sagitta
+    CGO_ENABLED=0 GOOS=darwin GOARCH=$arch go build -trimpath \
+        -ldflags "-X main.version=$version" -o "$build/sagitta" ./cmd/sagitta
     COPYFILE_DISABLE=1 tar -C "$build" -czf "$build/sagitta-$version-darwin-$arch.tar.gz" sagitta
 done
 sed "s/^packaged_version=$/packaged_version=$version/" "$repo/scripts/install.sh" > "$build/install.sh"

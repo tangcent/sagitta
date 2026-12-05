@@ -25,6 +25,9 @@ type Manager interface {
 	Install() (string, error)
 	// Uninstall deregisters and removes the definition.
 	Uninstall() (string, error)
+	// Restart stops and starts the registered service, so it picks up a
+	// replaced executable. It does nothing when the service is not registered.
+	Restart() error
 	// Loaded reports whether the service is registered.
 	Loaded() bool
 	// Kind names the backend in CLI output.

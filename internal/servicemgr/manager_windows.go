@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
 type manager struct{ spec Spec }
@@ -77,6 +78,27 @@ func (m *manager) Uninstall() (string, error) {
 		return path, err
 	}
 	return path, nil
+}
+
+// Restart ends the running instance and starts the task again, which loads
+// the executable at the task's path. /End reports an error when the task is
+// not running, which is fine here.
+func (m *manager) Restart() error {
+	if !m.Loaded() {
+		return nil
+	}
+	_, _ = schtasks("/End", "/TN", taskName(m.spec.Label))
+	// /End returns while the old process may still be exiting, so /Run can
+	// briefly report the task as already running.
+	var out []byte
+	var err error
+	for attempt := 0; attempt < 10; attempt++ {
+		if out, err = schtasks("/Run", "/TN", taskName(m.spec.Label)); err == nil {
+			return nil
+		}
+		time.Sleep(300 * time.Millisecond)
+	}
+	return fmt.Errorf("schtasks /Run: %v: %s", err, bytes.TrimSpace(out))
 }
 
 func (m *manager) Loaded() bool {
