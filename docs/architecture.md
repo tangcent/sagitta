@@ -48,10 +48,10 @@ are kept alongside them. On Linux and Windows the service is started with
 | Command | What it installs |
 | --- | --- |
 | `sagitta install web` | Turns on the [web dashboard](#web-dashboard), which the background service serves, and opens it in the browser. |
-| `sagitta install skills` | Writes the Sagitta skill to the shared `~/.agents/skills` folder and, when Claude Code is set up, links its skills folder to the same copy. `--dir` installs into another client's folder instead. |
-| `sagitta install mcp` | Prints the commands that register `sagitta mcp` as an MCP server in Claude Code and Codex. |
+| `sagitta install skills` | Writes the Sagitta skill to the shared `~/.agents/skills` folder and links it into every detected client that does not read that folder. `--dir` installs into another client's folder instead. |
+| `sagitta install mcp` | Prints the commands that register `sagitta mcp` as an MCP server in Claude Code, Codex and TRAE. |
 
-- **Choosing a folder.** The shared `~/.agents/skills` folder is the canonical copy for agents that read it. Claude Code reads only `~/.claude/skills`, so `install skills` links that folder to the shared copy; when the platform refuses directory links, such as Windows without Developer Mode, it copies the skill instead. `--dir` writes a plain copy into another client's folder.
+- **Choosing a folder.** The shared `~/.agents/skills` folder is the canonical copy for agents that read it. Clients that do not read it keep their own skill folders, so `install skills` links each detected one to the shared copy; when the platform refuses directory links, such as Windows without Developer Mode, it copies the skill instead. Detection covers Claude Code (`CLAUDE_CONFIG_DIR`, `~/.claude`), TRAE (`~/.trae-cn`, `~/.trae`), WorkBuddy (`~/.workbuddy`), Kiro (`KIRO_HOME`, `~/.kiro`), Devin Desktop (`~/.config/devin`), Windsurf (`~/.codeium/windsurf`) and Antigravity CLI (`~/.gemini/antigravity-cli`). `--dir` writes a plain copy into another client's folder.
 - **Removing a layer.** `sagitta uninstall <component>` reverses it, and `sagitta status` lists what is installed and where.
 - **Keeping versions in step.** The skill describes CLI commands, so upgrading the CLI also refreshes every installed copy of the skill.
 - **The desktop app** sets up the base layer on first run if it is missing. Its settings call the same install commands.

@@ -102,6 +102,8 @@ func runInstall(g globals, c *installCmd, cmd string) error {
 
   Claude Code:  claude mcp add --scope user sagitta -- %[1]s mcp
   Codex:        codex mcp add sagitta -- %[1]s mcp
+  TRAE:         paste this in Settings > MCP > Raw configuration (JSON):
+                {"mcpServers":{"sagitta":{"command":%[1]q,"args":["mcp"]}}}
 
 Other clients: a stdio server with command %[1]q and argument "mcp".
 `, exe)
@@ -110,10 +112,10 @@ Other clients: a stdio server with command %[1]q and argument "mcp".
 	return fmt.Errorf("unknown install component %q (skills, mcp)", sub)
 }
 
-// installSkill writes the skill to the shared agents folder and, when Claude
-// Code is set up, makes its skills folder reach the same copy. A client that
-// cannot create links, such as Windows without Developer Mode, gets a copy
-// instead.
+// installSkill writes the skill to the shared agents folder and makes every
+// detected client that does not read that folder reach the same copy. A client
+// that cannot create links, such as Windows without Developer Mode, gets a
+// copy instead.
 func installSkill(home, dir string, out io.Writer) error {
 	if dir != "" {
 		target := filepath.Join(dir, "sagitta")
@@ -130,23 +132,64 @@ func installSkill(home, dir string, out io.Writer) error {
 	}
 	fmt.Fprintf(out, "Installed the Sagitta skill at %s.\n", filepath.Join(shared, "SKILL.md"))
 
-	if !claudeInstalled(home) {
-		return nil
-	}
-	claudeSkill := filepath.Join(claudeConfigDir(home), "skills", "sagitta")
-	if samePath(claudeSkill, shared) {
-		fmt.Fprintf(out, "Claude Code reads the shared copy through %s.\n", claudeSkill)
-		return nil
-	}
-	if err := linkSkillDir(claudeSkill, shared); err != nil {
-		if copyErr := writeSkillDir(claudeSkill); copyErr != nil {
-			return fmt.Errorf("link %s to %s: %v; copy: %v", claudeSkill, shared, err, copyErr)
+	for _, c := range skillClients(home) {
+		if err := linkClientSkill(filepath.Join(c.dir, "skills", "sagitta"), shared, c.label, out); err != nil {
+			return err
 		}
-		fmt.Fprintf(out, "Copied the Sagitta skill to %s; it could not be linked to the shared copy: %v\n",
-			filepath.Join(claudeSkill, "SKILL.md"), err)
+	}
+	return nil
+}
+
+// skillClient is an agent client whose global skill folder does not read
+// ~/.agents/skills, so it needs its own link or copy of the shared skill.
+type skillClient struct {
+	label string
+	dir   string // config root; skills live in dir/skills
+}
+
+// skillClients returns the clients set up on this machine that need their own
+// skill folder. A client counts as installed when its config root exists;
+// Claude Code is also detected on PATH.
+func skillClients(home string) []skillClient {
+	var clients []skillClient
+	add := func(label, dir string) {
+		if info, err := os.Stat(dir); err == nil && info.IsDir() {
+			clients = append(clients, skillClient{label, dir})
+		}
+	}
+	if claudeInstalled(home) {
+		add("Claude Code", claudeConfigDir(home))
+	}
+	add("TRAE", filepath.Join(home, ".trae-cn"))
+	add("TRAE", filepath.Join(home, ".trae"))
+	add("WorkBuddy", filepath.Join(home, ".workbuddy"))
+	if kiro := os.Getenv("KIRO_HOME"); kiro != "" {
+		add("Kiro", kiro)
+	} else {
+		add("Kiro", filepath.Join(home, ".kiro"))
+	}
+	add("Devin Desktop", filepath.Join(home, ".config", "devin"))
+	add("Windsurf", filepath.Join(home, ".codeium", "windsurf"))
+	add("Antigravity CLI", filepath.Join(home, ".gemini", "antigravity-cli"))
+	return clients
+}
+
+// linkClientSkill makes a client's skill folder reach the shared copy,
+// falling back to a plain copy when links are unavailable.
+func linkClientSkill(link, shared, label string, out io.Writer) error {
+	if samePath(link, shared) {
+		fmt.Fprintf(out, "%s reads the shared copy through %s.\n", label, link)
 		return nil
 	}
-	fmt.Fprintf(out, "Linked %s to the shared copy.\n", claudeSkill)
+	if err := linkSkillDir(link, shared); err != nil {
+		if copyErr := writeSkillDir(link); copyErr != nil {
+			return fmt.Errorf("link %s to %s: %v; copy: %v", link, shared, err, copyErr)
+		}
+		fmt.Fprintf(out, "Copied the Sagitta skill to %s for %s; it could not be linked to the shared copy: %v\n",
+			filepath.Join(link, "SKILL.md"), label, err)
+		return nil
+	}
+	fmt.Fprintf(out, "Linked %s to the shared copy for %s.\n", link, label)
 	return nil
 }
 
