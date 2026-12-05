@@ -35,77 +35,52 @@ Every install starts from the same base: the Sagitta CLI and its background serv
 
 | Platform | Installer |
 | --- | --- |
-| macOS | `install.sh` (shell) |
-| Linux | `install.sh` (shell) |
-| Windows (Git Bash) | `install.sh` (shell) |
-| Windows (PowerShell) | `install.ps1` (PowerShell) |
+| macOS, Linux | `install.sh` (shell) |
+| Windows | `install.ps1` (PowerShell) |
 
-#### macOS
+#### macOS and Linux
 
 ```sh
 curl -fsSL https://github.com/tangcent/sagitta/releases/latest/download/install.sh | sh
 ```
 
-To install the CLI and service and configure the Sagitta skill and MCP server
+To install the CLI and service together with the Sagitta skill and MCP server
 for Claude Code and Codex on your PATH, pass the components up front:
 
 ```sh
 curl -fsSL https://github.com/tangcent/sagitta/releases/latest/download/install.sh | sh -s -- --with skills,mcp
 ```
 
-The installer checks the archive checksum and registers the per-user
-launch agent. You can also [build from source](#development).
+<details>
+<summary>What the installer does</summary>
 
-#### Linux
+The installer picks the right archive, verifies its SHA-256 checksum, and
+installs `sagitta` in `~/.local/bin`; add that folder to your `PATH` if it is
+missing. On macOS it also registers the background service; on Linux run
+`sagitta service install` once to start it at login. Code steps need bubblewrap
+on Linux. You can also [build from source](#development).
 
-```sh
-curl -fsSL https://github.com/tangcent/sagitta/releases/latest/download/install.sh | sh
-```
-
-To configure the Sagitta skill and MCP server up front, pass the components:
-
-```sh
-curl -fsSL https://github.com/tangcent/sagitta/releases/latest/download/install.sh | sh -s -- --with skills,mcp
-```
-
-The installer picks the amd64 or arm64 archive, verifies its SHA-256 checksum,
-and installs the CLI in `~/.local/bin` (override with `--bin-dir`). It does not
-register the service on its own: run `sagitta service install` afterwards to
-enable the systemd user unit, then `sagitta service status` to check it. This
-needs a working `systemctl --user`. The data directory is
-`$XDG_DATA_HOME/sagitta`, or `~/.local/share/sagitta` when `XDG_DATA_HOME` is
-unset; `SAGITTA_HOME` overrides it.
+</details>
 
 #### Windows
 
-The Windows installer is a PowerShell script. If your terminal is `cmd`, start
-PowerShell first:
+Run this in either Command Prompt or PowerShell:
 
-```cmd
+```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://github.com/tangcent/sagitta/releases/latest/download/install.ps1 | iex"
 ```
 
-In PowerShell, run:
+<details>
+<summary>What the installer does</summary>
 
-```powershell
-irm https://github.com/tangcent/sagitta/releases/latest/download/install.ps1 | iex
-```
-
-In Windows Git Bash, run the same shell installer as macOS and Linux. It hands
-off to the PowerShell installer from the same release:
-
-```sh
-curl -fsSL https://github.com/tangcent/sagitta/releases/latest/download/install.sh | sh
-```
-
-The installer picks the amd64 or arm64 archive, verifies the SHA-256 checksum
+The installer picks the amd64 or arm64 archive, verifies its SHA-256 checksum
 with `Get-FileHash`, installs `sagitta.exe` under
-`%LOCALAPPDATA%\Programs\Sagitta` (override with `-BinDir`) and adds that
-folder to the user PATH. Reopen the shell afterwards. The data directory is
-`%APPDATA%\Sagitta` (override with `-DataDir`). Register the logon-triggered
-Scheduled Task with `sagitta service install`, then check
-`sagitta service status`. Code steps do not run on Windows; fixed operation
-steps and model steps do.
+`%LOCALAPPDATA%\Programs\Sagitta`, and adds that folder to the user PATH.
+Reopen the shell afterwards. Run `sagitta service install` to start the
+background service, then `sagitta service status` to check it. Code steps do
+not run on Windows; fixed operation steps and model steps do.
+
+</details>
 
 See the [installation guide](docs/install.md) for pinned versions, upgrades,
 offline installs, local package builds, and how to pass `-With skills,mcp` on
