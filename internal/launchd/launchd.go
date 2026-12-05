@@ -119,6 +119,19 @@ func (a Agent) unload() {
 	}
 }
 
+// Restart asks launchd to stop and start the agent, so it loads a replaced
+// executable. An unregistered agent is left alone.
+func (a Agent) Restart() error {
+	if !a.Loaded() {
+		return nil
+	}
+	out, err := exec.Command("launchctl", "kickstart", "-k", domain()+"/"+a.Label).CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("launchctl kickstart: %v: %s", err, bytes.TrimSpace(out))
+	}
+	return nil
+}
+
 // Uninstall unloads the agent and removes its plist.
 func (a Agent) Uninstall() (string, error) {
 	path, err := a.PlistPath()

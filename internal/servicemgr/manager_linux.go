@@ -77,6 +77,16 @@ func (m *manager) Uninstall() (string, error) {
 	return path, nil
 }
 
+func (m *manager) Restart() error {
+	if !m.Loaded() {
+		return nil
+	}
+	if out, err := systemd("restart", unitName(m.spec.Label)); err != nil {
+		return fmt.Errorf("systemctl restart: %v: %s", err, bytes.TrimSpace(out))
+	}
+	return nil
+}
+
 func (m *manager) Loaded() bool {
 	out, err := systemd("is-enabled", unitName(m.spec.Label))
 	return err == nil && strings.TrimSpace(string(out)) != "disabled"

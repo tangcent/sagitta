@@ -159,9 +159,22 @@ offline install, put `install.sh`, `install.ps1`, the matching `.zip`, and
 
 ## Upgrade an existing installation
 
-Run the installer for your platform again with the new release tag. It reuses
-the data location, replaces the executable, and keeps tasks, approvals, and run
-history in the existing data directory. Keep the same executable directory
+With the CLI installed, `sagitta update` upgrades in place. It asks GitHub for
+the newest release, verifies the archive against the release's `SHA256SUMS`,
+runs the new executable once before replacing the old one, and restarts a
+registered background service. `sagitta update --check` only reports whether a
+newer release exists, `sagitta update vX.Y.Z` pins a release, and `--force`
+reinstalls the same version or installs an older one. `sagitta version` prints
+the installed version. The executable stays where it is, so shells, the
+service definition, and MCP client registrations keep the same path.
+Restarting the service interrupts a run that is in progress; use
+`sagitta run list` if a task was active.
+
+Run the installer instead when the executable lives outside your user's
+writable folders, when you update offline, or when the service definition
+itself changed. The installer for your platform reuses the data location,
+replaces the executable, and keeps tasks, approvals, and run history in the
+existing data directory. Keep the same executable directory
 (`--bin-dir` on macOS, Linux, and Git Bash; `-BinDir` in PowerShell) so your
 shell and MCP clients still resolve the same program. For a custom data
 directory, add the corresponding `--home`/`-DataDir` to CLI commands or set
