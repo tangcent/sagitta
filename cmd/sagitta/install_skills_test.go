@@ -159,6 +159,29 @@ func TestInstallSkillsFollowsSharedFolderLink(t *testing.T) {
 	}
 }
 
+func TestInstallSkillsClaudeOnPathWithoutConfigDir(t *testing.T) {
+	home := t.TempDir()
+	bin := t.TempDir()
+	name := "claude"
+	if runtime.GOOS == "windows" {
+		name = "claude.exe"
+	}
+	if err := os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	var out strings.Builder
+	if err := installSkill(home, "", &out); err != nil {
+		t.Fatal(err)
+	}
+	checkSkillFile(t, filepath.Join(home, ".claude", "skills", "sagitta", "SKILL.md"))
+	if !strings.Contains(out.String(), "Claude Code") {
+		t.Fatalf("did not report Claude Code: %s", out.String())
+	}
+}
+
 func TestInstallSkillsLinksTRAE(t *testing.T) {
 	home := t.TempDir()
 	claude := filepath.Join(t.TempDir(), "absent")

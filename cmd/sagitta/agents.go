@@ -148,8 +148,9 @@ type skillClient struct {
 }
 
 // skillClients returns the clients set up on this machine that need their own
-// skill folder. A client counts as installed when its config root exists;
-// Claude Code is also detected on PATH.
+// skill folder. A client counts as installed when its config root exists,
+// except Claude Code, which is also detected on PATH and whose config folder
+// is created on demand.
 func skillClients(home string) []skillClient {
 	var clients []skillClient
 	add := func(label, dir string) {
@@ -158,7 +159,8 @@ func skillClients(home string) []skillClient {
 		}
 	}
 	if claudeInstalled(home) {
-		add("Claude Code", claudeConfigDir(home))
+		// Claude may be on PATH before its config folder exists; create it.
+		clients = append(clients, skillClient{"Claude Code", claudeConfigDir(home)})
 	}
 	add("TRAE", filepath.Join(home, ".trae-cn"))
 	add("TRAE", filepath.Join(home, ".trae"))
