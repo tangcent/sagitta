@@ -28,7 +28,7 @@ The CLI and the background service form the base layer. The install script and t
 
 The base layer is registered with the host's user-level service manager through
 `internal/servicemgr`. Its `Manager` interface exposes install, uninstall,
-status, definition and log-path operations on all three platforms:
+restart, status, definition and log-path operations on all three platforms:
 
 | Platform | Backend | Definition |
 | --- | --- | --- |
@@ -39,7 +39,9 @@ status, definition and log-path operations on all three platforms:
 All three run `sagitta serve --home DIR` as the current user and restart it if
 it stops. `sagitta service install`, `uninstall`, and `status` go through this
 abstraction, and `service plist` prints the definition for the current platform
-without installing it. The JSON output reports `kind`, `definition` and the
+without installing it. `sagitta update` replaces the executable in place and
+asks the same manager to restart a registered service. The JSON output reports
+`kind`, `definition` and the
 registered state as `service_registered`, so clients can describe the backend
 in a platform-neutral way; the earlier `launch_agent_loaded` and `plist` keys
 are kept alongside them. On Linux and Windows the service is started with

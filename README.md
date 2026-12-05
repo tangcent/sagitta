@@ -111,6 +111,17 @@ See the [installation guide](docs/install.md) for pinned versions, upgrades,
 offline installs, local package builds, and how to pass `-With skills,mcp` on
 Windows.
 
+### Upgrade
+
+Once the CLI is installed, `sagitta update` installs the latest release over
+the current executable. It verifies the archive against the release's
+`SHA256SUMS`, runs the new executable once before replacing the old one, and
+restarts a registered background service. `sagitta update --check` only
+reports whether a newer release exists, `sagitta update vX.Y.Z` pins a release,
+and `sagitta version` prints what is installed. The executable stays in place,
+so shells, the service, and MCP clients keep the same path. If you installed to
+a custom folder or update offline, run the installer again instead.
+
 Add the optional components you want after setup.
 
 ```sh
@@ -328,7 +339,7 @@ sed "s#__FIXTURE__#$PWD/examples/review-requests/fixture.json#" examples/review-
 ./sagitta run list
 ```
 
-The first run logs the explicit review request and makes one model call for the ambiguous comment. Running it again makes zero model calls, because the task remembers what it handled. Other commands: `task list|show|edit|pause|resume|delete`, `run show|cancel`, `ops list`, `draft list|show`, `provider add|list|remove`, `source list|remove`, and `--json` on any of them. `sagitta help` lists them all.
+The first run logs the explicit review request and makes one model call for the ambiguous comment. Running it again makes zero model calls, because the task remembers what it handled. Other commands: `task list|show|edit|pause|resume|delete`, `run show|cancel`, `ops list`, `draft list|show`, `provider add|list|remove`, `source list|remove`, `version`, `update`, and `--json` on any of them. `sagitta help` lists them all.
 
 To keep the service running after the terminal closes, install it as a
 per-user service:

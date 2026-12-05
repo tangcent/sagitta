@@ -105,7 +105,8 @@ build_target() {
     for arch do
         binary=sagitta
         [ "$os" = windows ] && binary=sagitta.exe
-        CGO_ENABLED=0 GOOS=$os GOARCH=$arch go build -trimpath -o "$build/$binary" ./cmd/sagitta
+        CGO_ENABLED=0 GOOS=$os GOARCH=$arch go build -trimpath \
+            -ldflags "-X main.version=$version" -o "$build/$binary" ./cmd/sagitta
         if [ "$os" = windows ]; then
             archive="sagitta-$version-$os-$arch.zip"
             make_zip "$archive" "$binary"

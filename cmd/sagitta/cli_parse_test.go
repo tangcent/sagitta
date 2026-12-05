@@ -85,6 +85,10 @@ func TestCLICommandTree(t *testing.T) {
 		{[]string{"install", "web"}, "install web"},
 		{[]string{"uninstall", "web"}, "uninstall web"},
 		{[]string{"web", "open"}, "web open"},
+		{[]string{"version"}, "version"},
+		{[]string{"update"}, "update"},
+		{[]string{"update", "--check"}, "update"},
+		{[]string{"update", "v1.1.0"}, "update"},
 	}
 	for _, tc := range cases {
 		_, p, err := newCLI()

@@ -22,8 +22,9 @@ import (
 	"github.com/tangcent/sagitta/skills"
 )
 
-// version is reported to MCP clients.
-const version = "0.4.0-dev"
+// version is reported by `sagitta version` and MCP clients. Release builds
+// replace it with the release tag.
+var version = "0.4.0-dev"
 
 type mcpCmd struct{}
 
