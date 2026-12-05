@@ -1,11 +1,11 @@
 # Install a release
 
 Sagitta runs on macOS, Linux, and Windows. A release contains a CLI archive for
-each platform, a shared `SHA256SUMS`, and three installers: `install.sh`
-(macOS), `install-unix.sh` (Linux), and `install.ps1` (Windows). Run the
-installer from a terminal in your login session. The CLI and background service
-are the base layer; the web dashboard, the agent skill, and the MCP server are
-optional components added later.
+each platform, a shared `SHA256SUMS`, and two installers: `install.sh` for
+macOS, Linux, and Windows Git Bash, and `install.ps1` for Windows PowerShell.
+Run the installer from a terminal in your login session. The CLI and background
+service are the base layer; the web dashboard, the agent skill, and the MCP
+server are optional components added later.
 
 ## macOS
 
@@ -40,7 +40,7 @@ For an offline install, put `install.sh`, the matching `.tar.gz`, and `SHA256SUM
 Run the installer from a terminal in your Linux login session:
 
 ```sh
-curl -fsSL https://github.com/tangcent/sagitta/releases/latest/download/install-unix.sh | sh
+curl -fsSL https://github.com/tangcent/sagitta/releases/latest/download/install.sh | sh
 ```
 
 Use `| sh -s -- --with skills,mcp` to also configure the Sagitta skill and MCP
@@ -55,7 +55,7 @@ For a pinned version, choose a release tag from the
 ```sh
 version=vX.Y.Z
 installer=$(mktemp)
-curl -fsSL "https://github.com/tangcent/sagitta/releases/download/$version/install-unix.sh" -o "$installer" &&
+curl -fsSL "https://github.com/tangcent/sagitta/releases/download/$version/install.sh" -o "$installer" &&
   sh "$installer" "$version"
 rm -f "$installer"
 ```
@@ -80,14 +80,24 @@ or `~/.local/share/sagitta` when `XDG_DATA_HOME` is unset; `SAGITTA_HOME`
 overrides it on a first install. Code steps need bubblewrap (`bwrap`) on Linux;
 without it those steps are refused rather than run unsandboxed.
 
-For an offline install, put `install-unix.sh`, the matching `.tar.gz`, and
+For an offline install, put `install.sh`, the matching `.tar.gz`, and
 `SHA256SUMS` from the same release in one directory and run
-`sh install-unix.sh vX.Y.Z --archive-dir .`. Set the executable location with
+`sh install.sh vX.Y.Z --archive-dir .`. Set the executable location with
 `--bin-dir` and the service data location with `--home`.
+
+`install.sh` also serves macOS and Windows Git Bash: it selects the archive and
+service behavior for the current platform.
 
 ## Windows
 
-Run the installer in a PowerShell session:
+The Windows installer is a PowerShell script. If your terminal is `cmd`, switch
+to PowerShell for the install:
+
+```cmd
+powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://github.com/tangcent/sagitta/releases/latest/download/install.ps1 | iex"
+```
+
+In a PowerShell session, run:
 
 ```powershell
 irm https://github.com/tangcent/sagitta/releases/latest/download/install.ps1 | iex
@@ -131,15 +141,31 @@ For an offline install, put `install.ps1`, the matching `.zip`, and
 powershell -ExecutionPolicy Bypass -File .\install.ps1 -Version vX.Y.Z -ArchiveDir .
 ```
 
+### Windows Git Bash
+
+Git Bash can run the shell installer. It detects Windows, fetches the
+`install.ps1` from the same release, converts the paths, and runs it with
+PowerShell, so the result matches the PowerShell install above:
+
+```sh
+curl -fsSL https://github.com/tangcent/sagitta/releases/latest/download/install.sh | sh
+```
+
+Options map to the PowerShell installer: `--bin-dir` to `-BinDir`, `--home` to
+`-DataDir`, `--archive-dir` to `-ArchiveDir`, and `--with` to `-With`. For an
+offline install, put `install.sh`, `install.ps1`, the matching `.zip`, and
+`SHA256SUMS` in one directory and run
+`sh install.sh vX.Y.Z --archive-dir .`.
+
 ## Upgrade an existing installation
 
 Run the installer for your platform again with the new release tag. It reuses
 the data location, replaces the executable, and keeps tasks, approvals, and run
 history in the existing data directory. Keep the same executable directory
-(`--bin-dir` on macOS and Linux, `-BinDir` on Windows) so your shell and MCP
-clients still resolve the same program. For a custom data directory, add the
-corresponding `--home`/`-DataDir` to CLI commands or set `SAGITTA_HOME` in your
-shell.
+(`--bin-dir` on macOS, Linux, and Git Bash; `-BinDir` in PowerShell) so your
+shell and MCP clients still resolve the same program. For a custom data
+directory, add the corresponding `--home`/`-DataDir` to CLI commands or set
+`SAGITTA_HOME` in your shell.
 
 - **macOS.** The installer reuses the data location and model option from the
   existing launch agent, replaces the executable, and restarts the agent. If
@@ -170,7 +196,7 @@ scripts/test-package.sh v0.1.0 /tmp/sagitta-release
 
 The first command needs Go. It builds Apple Silicon and Intel macOS archives,
 amd64 and arm64 Linux archives, and amd64 and arm64 Windows zips, then writes
-one `SHA256SUMS` and the three installers. `--os darwin|linux|windows` narrows
+one `SHA256SUMS` and the two installers. `--os darwin|linux|windows` narrows
 the build to one platform; without `--os`, it builds for the host. The second
 command checks archive layout, executable type, and checksums offline.
 

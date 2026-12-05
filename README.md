@@ -36,8 +36,9 @@ Every install starts from the same base: the Sagitta CLI and its background serv
 | Platform | Installer |
 | --- | --- |
 | macOS | `install.sh` (shell) |
-| Linux | `install-unix.sh` (shell) |
-| Windows | `install.ps1` (PowerShell) |
+| Linux | `install.sh` (shell) |
+| Windows (Git Bash) | `install.sh` (shell) |
+| Windows (PowerShell) | `install.ps1` (PowerShell) |
 
 #### macOS
 
@@ -58,13 +59,13 @@ launch agent. You can also [build from source](#development).
 #### Linux
 
 ```sh
-curl -fsSL https://github.com/tangcent/sagitta/releases/latest/download/install-unix.sh | sh
+curl -fsSL https://github.com/tangcent/sagitta/releases/latest/download/install.sh | sh
 ```
 
 To configure the Sagitta skill and MCP server up front, pass the components:
 
 ```sh
-curl -fsSL https://github.com/tangcent/sagitta/releases/latest/download/install-unix.sh | sh -s -- --with skills,mcp
+curl -fsSL https://github.com/tangcent/sagitta/releases/latest/download/install.sh | sh -s -- --with skills,mcp
 ```
 
 The installer picks the amd64 or arm64 archive, verifies its SHA-256 checksum,
@@ -77,10 +78,24 @@ unset; `SAGITTA_HOME` overrides it.
 
 #### Windows
 
-Run this in PowerShell:
+The Windows installer is a PowerShell script. If your terminal is `cmd`, start
+PowerShell first:
+
+```cmd
+powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://github.com/tangcent/sagitta/releases/latest/download/install.ps1 | iex"
+```
+
+In PowerShell, run:
 
 ```powershell
 irm https://github.com/tangcent/sagitta/releases/latest/download/install.ps1 | iex
+```
+
+In Windows Git Bash, run the same shell installer as macOS and Linux. It hands
+off to the PowerShell installer from the same release:
+
+```sh
+curl -fsSL https://github.com/tangcent/sagitta/releases/latest/download/install.sh | sh
 ```
 
 The installer picks the amd64 or arm64 archive, verifies the SHA-256 checksum

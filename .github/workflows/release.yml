@@ -61,7 +61,7 @@ jobs:
           set -eu
           cd dist
           rm -f SHA256SUMS-*
-          for script in install.sh install-unix.sh install.ps1; do
+          for script in install.sh install.ps1; do
             cp "../scripts/$script" .
             if [ "$script" = install.ps1 ]; then
               sed -i "s/__PACKAGED_VERSION__/$GITHUB_REF_NAME/" "$script"
