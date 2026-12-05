@@ -136,7 +136,7 @@ for archive in $archives; do
     printf '%s  %s\n' "$(sha256_file "$build/$archive")" "$archive" >> "$build/SHA256SUMS"
 done
 
-for script in install.sh install-unix.sh; do
+for script in install.sh; do
     if [ -f "$repo/scripts/$script" ]; then
         # Bake the tag into the piped installer, as package-macos.sh did.
         sed "s/^packaged_version=$/packaged_version=$version/" "$repo/scripts/$script" > "$build/$script"
@@ -151,7 +151,7 @@ fi
 for asset in $archives SHA256SUMS; do
     mv -f "$build/$asset" "$out/$asset"
 done
-for script in install.sh install-unix.sh install.ps1; do
+for script in install.sh install.ps1; do
     [ ! -f "$build/$script" ] || mv -f "$build/$script" "$out/$script"
 done
 cat "$out/SHA256SUMS"
