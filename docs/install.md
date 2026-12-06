@@ -33,6 +33,8 @@ rm -f "$installer"
 
 The installer selects the Apple Silicon or Intel archive, verifies its SHA-256 checksum, installs Sagitta in `~/.local/bin`, and registers the per-user service with launchd. It waits for the service to respond before reporting success. It adds `~/.local/bin` to your shell profile when the directory is not already on `PATH`; open a new terminal or source that profile to use `sagitta` in the current shell. The service starts at login and runs after you close the terminal. Check it with `sagitta service status`.
 
+After installation, the Web dashboard is off by default and is the primary user surface. Run `sagitta install web` to enable it, then use `sagitta web` for a one-time sign-in link. The installer does not enable Web or open a browser by itself.
+
 For an offline install, put `install.sh`, the matching `.tar.gz`, and `SHA256SUMS` from the same release in one directory and run `sh install.sh vX.Y.Z --archive-dir .`. Set the executable location with `--bin-dir` and the service data location with `--home`. The default data location is `~/Library/Application Support/Sagitta` (or `SAGITTA_HOME` if set during the first install).
 
 ## Linux
@@ -64,16 +66,16 @@ The installer selects the amd64 or arm64 archive, verifies its SHA-256 checksum,
 installs Sagitta in `~/.local/bin` (or `--bin-dir`), and verifies the executable
 before replacing an older one. When the directory is not already on `PATH`, the
 installer appends it to your shell profile; open a new terminal or source that
-profile to use `sagitta` in the current shell. It does not register the
-background service: do that yourself with the systemd user unit:
-
-```sh
-sagitta service install
-sagitta service status
-```
+profile to use `sagitta` in the current shell. It then calls `sagitta service
+install`, which registers or refreshes the systemd user unit, starts or restarts
+the service, and waits for the socket to respond. If there is no systemd user
+session, the CLI is still installed: the installer prints a warning with the
+exact `sagitta service install` command and `sagitta service status` to check
+later.
 
 `service install` writes `~/.config/systemd/user/sagitta.service`, runs
-`systemctl --user daemon-reload` and `systemctl --user enable --now`, and waits
+`systemctl --user daemon-reload`, enables the unit, restarts it so a first
+install starts the service and an upgrade runs the new version, and waits
 for the service to respond. It needs a working `systemctl --user` (a systemd
 user session). The service runs `sagitta serve --home DIR` as your user and
 restarts if it stops. The default data directory is `$XDG_DATA_HOME/sagitta`,
@@ -81,10 +83,11 @@ or `~/.local/share/sagitta` when `XDG_DATA_HOME` is unset; `SAGITTA_HOME`
 overrides it on a first install. Code steps need bubblewrap (`bwrap`) on Linux;
 without it those steps are refused rather than run unsandboxed.
 
-When the unit is already active, the installer restarts it after replacing the
-executable, so the service runs the new version. It does not register or start
-a unit that was not there, so a first install still needs `sagitta service
-install`.
+On upgrade, `service install` refreshes the unit definition and restarts the
+service so it runs the new version. The Web dashboard is off by default and is
+the primary user surface. Run `sagitta install web` to enable it, then use
+`sagitta web` for a one-time sign-in link; the installer does not open a
+browser.
 
 For an offline install, put `install.sh`, the matching `.tar.gz`, and
 `SHA256SUMS` from the same release in one directory and run
@@ -128,22 +131,27 @@ with `Get-FileHash`, installs `sagitta.exe` in
 `%LOCALAPPDATA%\Programs\Sagitta` (or `-BinDir`) and adds that directory to the
 user PATH. Open a new terminal, or refresh PATH in the current one, to pick it
 up. The data directory is
-`%APPDATA%\Sagitta` (or `-DataDir`). Register the background service as a
-logon-triggered Scheduled Task:
+`%APPDATA%\Sagitta` (or `-DataDir`). The installer calls `sagitta service
+install` to register or refresh the background service as a logon-triggered
+Scheduled Task and waits for the socket to respond. Check it with:
 
 ```powershell
-sagitta service install
 sagitta service status
 ```
 
-The task runs `sagitta serve --home DIR` at logon as your user through
-`schtasks`, with restarts on failure. `sagitta service plist` prints the task
-XML without installing it. Code steps are not available on Windows; fixed
-operation steps and model steps work there.
+If task creation is restricted, the CLI is still installed: the installer
+prints a warning with the exact `sagitta service install` command and
+`sagitta service status` to check later. The task runs `sagitta serve --home
+DIR` at logon as your user through `schtasks`, with restarts on failure.
+`sagitta service plist` prints the task XML without installing it. Code steps
+are not available on Windows; fixed operation steps and model steps work there.
 
-If Sagitta is already running, the installer asks before stopping it, then
-starts the registered Scheduled Task again once the executable is replaced. A
-foreground `sagitta serve` process has to be started again by hand.
+If Sagitta is already running, the installer asks before stopping it. After the
+executable is replaced, `sagitta service install` refreshes and starts the
+Scheduled Task; no foreground `sagitta serve` is needed. The Web dashboard is
+off by default and is the primary user surface. Run `sagitta install web` to
+enable it, then use `sagitta web` for a one-time sign-in link; the installer
+does not open a browser.
 
 For an offline install, put `install.ps1`, the matching `.zip`, and
 `SHA256SUMS` from the same release in one directory and run:
@@ -198,15 +206,18 @@ directory, add the corresponding `--home`/`-DataDir` to CLI commands or set
   present. The service may interrupt an in-progress run during upgrade, so
   check `sagitta run list` if a task was active.
 - **Linux.** The installer restores the previous executable if the replacement
-  itself fails. An active systemd unit is restarted after the replacement, so
-  the service runs the new version. The unit definition is registered
-  separately: re-run `sagitta service install` to refresh it when its definition
-  changed. If the new service fails to respond, `service install` reports the
-  log path; install the previous version again to roll back.
+  itself fails. `sagitta service install` refreshes the unit definition,
+  restarts the service so it runs the new version, and waits for the socket. If
+  registration or startup fails, the installer prints a warning with the exact
+  `sagitta service install` command and `sagitta service status` and keeps the
+  CLI installed. If the new service fails to respond, `service install` reports
+  the log path; install the previous version again to roll back.
 - **Windows.** The installer backs up the previous executable and restores it
-  if the PATH update fails. Re-run `sagitta service install` to refresh the
-  Scheduled Task when its definition changed. If the new service fails to
-  respond, install the previous version again to roll back.
+  if the PATH update fails. `sagitta service install` refreshes and starts the
+  Scheduled Task and waits for the socket. If task creation or startup fails,
+  the installer prints a warning with the exact `sagitta service install`
+  command and `sagitta service status` and keeps the CLI installed. If the new
+  service fails to respond, install the previous version again to roll back.
 
 To stop and remove the background service, run `sagitta service uninstall`. It
 leaves your data directory intact. The Sagitta skill and MCP entry point can be

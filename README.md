@@ -11,7 +11,8 @@ plan, review, and schedule workflows. Code steps need a platform sandbox
 The optional local dashboard shows approved versions, run history, and step
 results. It can pause and resume schedules, run approved workflows, and cancel
 active runs. Workflows can also be created and edited there through the same
-review and approval path as the CLI.
+review and approval path as the CLI. The dashboard also manages the published
+tool catalog and provider settings, routes, and roles.
 
 Workflows support sandboxed JavaScript, versioned tools, registered MCP servers,
 selected GitHub CLI operations, and stored skill resources. Scheduled model
@@ -19,7 +20,8 @@ steps can use a configured API provider or the Codex CLI's existing sign-in.
 
 Install the CLI and background service from
 [GitHub Releases](https://github.com/tangcent/sagitta/releases).
-The native desktop app is on the [implementation roadmap](docs/implementation-plan.md).
+The native desktop app is deferred and not part of the near-term entry points; see the
+[implementation roadmap](docs/implementation-plan.md).
 
 ## Install
 
@@ -56,9 +58,13 @@ curl -fsSL https://github.com/tangcent/sagitta/releases/latest/download/install.
 
 The installer picks the right archive, verifies its SHA-256 checksum, and
 installs `sagitta` in `~/.local/bin`. It adds that folder to your shell profile;
-open a new terminal or source the profile to use it. On macOS it also registers
-the background service; on Linux run `sagitta service install` once to start it
-at login. Code steps need bubblewrap on Linux. You can also
+open a new terminal or source the profile to use it. It registers the background
+service with launchd on macOS or a systemd user unit on Linux and waits for the
+socket to respond. On a headless Linux machine without a systemd user session,
+the CLI is still installed and the installer prints a warning with the exact
+`sagitta service install` command and `sagitta service status` to check later.
+The Web dashboard is off by default; run `sagitta install web` to enable it.
+Code steps need bubblewrap on Linux. You can also
 [build from source](#development).
 
 </details>
@@ -77,10 +83,13 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://github.com/t
 The installer picks the amd64 or arm64 archive, verifies its SHA-256 checksum
 with `Get-FileHash`, installs `sagitta.exe` under
 `%LOCALAPPDATA%\Programs\Sagitta`, and adds that folder to the user PATH. Open a
-new terminal afterwards, or refresh `$env:Path` in the current one. Run
-`sagitta service install` to start the background service, then
-`sagitta service status` to check it. Code steps do not run on Windows; fixed
-operation steps and model steps do.
+new terminal afterwards, or refresh `$env:Path` in the current one. It registers
+the background service as a per-user Scheduled Task and waits for the socket to
+respond; use `sagitta service status` to check it. If task creation is
+restricted, the CLI is still installed and the installer prints a warning with
+the exact `sagitta service install` command. The Web dashboard is off by
+default; run `sagitta install web` to enable it. Code steps do not run on
+Windows; fixed operation steps and model steps do.
 
 </details>
 
@@ -127,17 +136,18 @@ For example, ask Sagitta to check your GitHub PRs every hour and notify you in L
 
 | Entry point | How it reaches the core |
 | --- | --- |
-| Desktop app | Planned. |
-| Web dashboard | After `sagitta install web`, the background service serves the local task, run, and workflow editor dashboard. Reopen it with `sagitta web open`. |
-| CLI | The CLI calls Sagitta Core and can be used without the desktop app. |
+| Desktop app | Deferred; not part of the near-term entry points. |
+| Web dashboard | Primary user surface, off by default. After `sagitta install web`, the background service serves the local task, run, and workflow editor dashboard. Reopen it with `sagitta web`. Tools and Providers pages share the same Core state as the CLI. |
+| CLI | Control and diagnostics surface; CLI read/write commands call the service over the local socket. |
 | Agent skill | An agent follows the Sagitta skill and calls the CLI. |
 | MCP server | An agent calls a Sagitta MCP tool, which invokes the CLI. |
 
 Agents such as Claude and Codex can use either integration to relay requests for user input. For example, an agent can ask whether to install an integration, guide you through GitHub or Lark sign-in, and resume the same task draft afterward.
 
-The dashboard is off by default. With the service running, `sagitta install web`
-turns it on and opens a one-time sign-in link. Use `sagitta web open` for a new
-link or add `--print` to open it yourself. The dashboard shows task schedules,
+The dashboard is off by default. With the service registered, `sagitta install
+web` turns it on and opens a one-time sign-in link. Use `sagitta web` for a new
+link or `sagitta web open --print` to open it yourself. The installer never
+opens a browser or enables Web by itself. The dashboard shows task schedules,
 approved workflow versions, and the last 50 runs per view, with step results and
 model usage. It listens only on loopback, at `http://127.0.0.1:47659` by default;
 pass `--web-listen 127.0.0.1:PORT` to `sagitta serve` or `sagitta service install`
@@ -158,11 +168,18 @@ the browser and planning continues. Writing a test that can reach outside
 Sagitta needs an explicit confirmation. Workflows can also be created and edited
 through the CLI or an agent.
 
+The Tools page lists the latest version of each published tool and can review or
+publish a pasted `tools.Def` JSON document. The Providers page adds, edits and
+removes provider accounts and saves Planner / Runtime routes and default roles.
+Credential references (`key-ref`) are preferred; an inline token uses a password
+input and is never echoed on the page. An inline token is kept when the edit form
+leaves the token field empty.
+
 ## Tasks and tools
 
 - List and inspect tasks, create and edit them, pause or resume their schedules, and delete task definitions. Stop an active run separately.
 - Browse past executions and inspect their outcomes, step logs, and model usage.
-- Browse installed skills and tools, as well as reusable tools that Sagitta has generated and you have approved while planning tasks.
+- Browse installed skills and tools, as well as reusable tools that Sagitta has generated and you have approved while planning tasks. In the Web dashboard, review and publish reusable tools and manage provider settings without leaving the browser.
 
 ## Development
 
@@ -175,11 +192,15 @@ it with `$SAGITTA_HOME` or `--home`.
 go build -o sagitta ./cmd/sagitta
 ```
 
-Start the service in the foreground:
+Register the background service for a source build (release installers do this
+automatically):
 
 ```sh
-./sagitta serve
+./sagitta service install
+./sagitta service status
 ```
+
+Use `./sagitta serve` only when you want a foreground development process.
 
 ### Plan a task from plain words
 
@@ -318,8 +339,8 @@ sed "s#__FIXTURE__#$PWD/examples/review-requests/fixture.json#" examples/review-
 
 The first run logs the explicit review request and makes one model call for the ambiguous comment. Running it again makes zero model calls, because the task remembers what it handled. Other commands: `task list|show|edit|pause|resume|delete`, `run show|cancel`, `ops list`, `draft list|show`, `provider add|list|remove`, `source list|remove`, `version`, `update`, and `--json` on any of them. `sagitta help` lists them all.
 
-To keep the service running after the terminal closes, install it as a
-per-user service:
+Release installers register this per-user service automatically. For a source
+build, install it with:
 
 ```sh
 ./sagitta service install

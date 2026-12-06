@@ -341,6 +341,9 @@ if [ "$platform" = darwin ]; then
                 fail 'could not register the Codex MCP server'
         fi
     fi
+    printf 'Next steps:\n'
+    printf '  Enable the Web dashboard: sagitta install web\n'
+    printf '  Check the service: sagitta service status\n'
 else
     case $(uname -m) in
         x86_64|amd64) arch=amd64 ;;
@@ -415,16 +418,6 @@ else
     printf 'Sagitta %s installed at %s.\n' "$version" "$executable"
     add_to_path
 
-    # Replacing a running executable keeps the old process on the old inode.
-    # Restart an active unit so the service runs the new version; a unit the
-    # user stopped stays stopped.
-    service_unit=dev.sagitta.service
-    if command -v systemctl >/dev/null 2>&1 &&
-        systemctl --user is-active --quiet "$service_unit" 2>/dev/null; then
-        systemctl --user restart "$service_unit" ||
-            fail 'could not restart the Sagitta service'
-    fi
-
     if [ "$add_skills" -eq 1 ]; then
         "$executable" install skills ||
             fail 'could not install the Sagitta skill'
@@ -451,8 +444,14 @@ else
         fi
     fi
 
-    printf '\nTo run the background service, register the systemd user unit:\n'
-    printf '  %s --home %s service install\n' "$executable" "$data_dir"
-    printf 'Then check it with: sagitta service status\n'
+    if ! "$executable" --home "$data_dir" service install; then
+        printf 'Could not register the Sagitta background service.\n' >&2
+        printf 'Register it later with:\n' >&2
+        printf '  %s --home %s service install\n' "$executable" "$data_dir" >&2
+        printf 'Check it with: sagitta service status\n' >&2
+    fi
+    printf 'Next steps:\n'
+    printf '  Enable the Web dashboard: sagitta install web\n'
+    printf '  Check the service: sagitta service status\n'
 fi
 }
