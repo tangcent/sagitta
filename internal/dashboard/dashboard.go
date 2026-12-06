@@ -226,6 +226,14 @@ func newBrowser(c *core.Core, host string) *browser {
 	mux.HandleFunc("POST /drafts/{id}/submit", b.signedIn(b.submitDraftForm))
 	mux.HandleFunc("POST /drafts/{id}/test", b.signedIn(b.testDraftForm))
 	mux.HandleFunc("POST /drafts/{id}/register", b.signedIn(b.registerDraftForm))
+	mux.HandleFunc("GET /tools", b.signedIn(b.tools))
+	mux.HandleFunc("POST /tools", b.signedIn(b.toolForm))
+	mux.HandleFunc("GET /providers", b.signedIn(b.providers))
+	mux.HandleFunc("POST /providers", b.signedIn(b.addProviderForm))
+	mux.HandleFunc("POST /providers/routes", b.signedIn(b.saveProviderRoutesForm))
+	mux.HandleFunc("POST /providers/roles", b.signedIn(b.saveProviderRolesForm))
+	mux.HandleFunc("POST /providers/{name}/edit", b.signedIn(b.editProviderForm))
+	mux.HandleFunc("POST /providers/{name}/remove", b.signedIn(b.removeProviderForm))
 	b.server = &http.Server{
 		Handler:           b.localOnly(mux),
 		ReadHeaderTimeout: 5 * time.Second,

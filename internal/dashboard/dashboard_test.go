@@ -351,6 +351,44 @@ func TestStartReportsPortConflict(t *testing.T) {
 	}
 }
 
+func TestDashboardManagementNavigation(t *testing.T) {
+	h := newDashboardHarness(t)
+	toolsPage := h.get("/tools", http.StatusOK,
+		`href="/tools" aria-current="page"`, `href="/"`, `href="/drafts"`, `href="/runs"`)
+	if strings.Contains(toolsPage.Body.String(), `href="/providers" aria-current="page"`) {
+		t.Fatal("tools page marked Providers as current")
+	}
+	providersPage := h.get("/providers", http.StatusOK,
+		`href="/providers" aria-current="page"`, `href="/"`, `href="/drafts"`, `href="/runs"`)
+	if strings.Contains(providersPage.Body.String(), `href="/tools" aria-current="page"`) {
+		t.Fatal("providers page marked Tools as current")
+	}
+	signIn := h.expect(h.request(http.MethodGet, "/signin?token=used", nil), http.StatusUnauthorized, "Sign in to Sagitta")
+	if strings.Contains(signIn.Body.String(), "<nav>") {
+		t.Fatal("sign-in page rendered the dashboard navigation")
+	}
+	for _, body := range []string{toolsPage.Body.String(), providersPage.Body.String()} {
+		if strings.Contains(body, "<script") {
+			t.Fatal("a management page rendered a script")
+		}
+	}
+}
+
+func TestDashboardManagementSecurityMatrix(t *testing.T) {
+	h := newDashboardHarness(t)
+	for _, path := range []string{"/tools", "/providers"} {
+		h.expect(h.request(http.MethodGet, path, nil), http.StatusUnauthorized, "Sign in to Sagitta")
+	}
+	paths := []string{
+		"/tools", "/providers", "/providers/routes", "/providers/roles",
+		"/providers/claude/edit", "/providers/claude/remove",
+	}
+	for _, path := range paths {
+		h.expect(h.request(http.MethodPost, path, url.Values{}), http.StatusUnauthorized, "Sign in to Sagitta")
+	}
+	assertManagementSameOrigin(t, h, paths)
+}
+
 func TestOpenStartsEnabledDashboard(t *testing.T) {
 	home := t.TempDir()
 	if err := os.WriteFile(filepath.Join(home, "web.enabled"), nil, 0o600); err != nil {

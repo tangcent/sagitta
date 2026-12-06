@@ -12,6 +12,7 @@ import (
 
 	"github.com/tangcent/sagitta/internal/core"
 	"github.com/tangcent/sagitta/internal/store"
+	"github.com/tangcent/sagitta/internal/tools"
 )
 
 const historyLimit = 50
@@ -19,6 +20,59 @@ const historyLimit = 50
 type taskPage struct {
 	core.TaskView
 	Runs []store.Run
+}
+
+type toolsPage struct {
+	Tools      []core.ToolView
+	Definition string
+	Review     *tools.Review
+	Existing   bool
+	Result     *toolPublishResult
+	Error      string
+}
+
+type toolPublishResult struct {
+	Ref     string
+	Created bool
+}
+
+type providerPage struct {
+	Settings core.ProviderSettings
+	Add      providerForm
+	Edit     map[string]providerForm
+	Routes   providerRoutesForm
+	Roles    providerRolesForm
+	Notice   string
+	Error    string
+}
+
+type providerForm struct {
+	Name             string
+	PathName         string
+	Type             string
+	Model            string
+	Effort           string
+	APIKeyRef        string
+	BaseURL          string
+	CLIPath          string
+	Planner          bool
+	Runtime          bool
+	InlineCredential bool
+}
+
+type providerRoutesForm struct {
+	Planner []routeTargetForm
+	Runtime []routeTargetForm
+}
+
+type routeTargetForm struct {
+	Provider string
+	Model    string
+}
+
+type providerRolesForm struct {
+	Planner string
+	Runtime string
 }
 
 type page struct {

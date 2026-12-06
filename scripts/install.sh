@@ -84,6 +84,44 @@ windows_path() {
     fi
 }
 
+# add_to_path appends the install directory to the shell profile so later
+# terminals find sagitta by name. The current shell cannot be updated from a
+# child process, so the caller still prints how to refresh it.
+add_to_path() {
+    case ":$PATH:" in
+        *":$bin_dir:"*) return 0 ;;
+    esac
+
+    shell_name=$(basename "${SHELL:-sh}")
+    if [ "$shell_name" = zsh ]; then
+        rc=${ZDOTDIR:-$HOME}/.zshrc
+    elif [ "$shell_name" = bash ]; then
+        if [ "$platform" = darwin ]; then
+            rc=$HOME/.bash_profile
+            [ -e "$rc" ] || rc=$HOME/.profile
+        else
+            rc=$HOME/.bashrc
+            [ -e "$rc" ] || rc=$HOME/.profile
+        fi
+    else
+        rc=$HOME/.profile
+    fi
+
+    if [ -e "$rc" ] && grep -Fq "$bin_dir" "$rc" 2>/dev/null; then
+        printf 'Open a new terminal or run: source %s\n' "$rc"
+        return 0
+    fi
+
+    if ! {
+        printf '\n# Added by the Sagitta installer.\n'
+        printf 'case ":$PATH:" in *":%s:"*) ;; *) export PATH="%s:$PATH" ;; esac\n' "$bin_dir" "$bin_dir"
+    } >> "$rc" 2>/dev/null; then
+        printf 'Add %s to your PATH to run sagitta by name.\n' "$bin_dir"
+        return 0
+    fi
+    printf 'Added %s to PATH in %s. Open a new terminal or run: source %s\n' "$bin_dir" "$rc" "$rc"
+}
+
 case $(uname -s) in
     Darwin) platform=darwin ;;
     Linux) platform=linux ;;
@@ -274,6 +312,7 @@ if [ "$platform" = darwin ]; then
     # A failure configuring an optional component must leave the base installed.
     installed=0
     printf 'Sagitta %s installed at %s.\n' "$version" "$executable"
+    add_to_path
 
     if [ "$add_skills" -eq 1 ]; then
         "$executable" install skills ||
@@ -302,11 +341,9 @@ if [ "$platform" = darwin ]; then
                 fail 'could not register the Codex MCP server'
         fi
     fi
-
-    case ":$PATH:" in
-        *":$bin_dir:"*) ;;
-        *) printf 'Add %s to your PATH to run sagitta by name.\n' "$bin_dir" ;;
-    esac
+    printf 'Next steps:\n'
+    printf '  Enable the Web dashboard: sagitta install web\n'
+    printf '  Check the service: sagitta service status\n'
 else
     case $(uname -m) in
         x86_64|amd64) arch=amd64 ;;
@@ -379,16 +416,7 @@ else
     # A failure configuring an optional component must leave the base installed.
     installed=0
     printf 'Sagitta %s installed at %s.\n' "$version" "$executable"
-
-    # Replacing a running executable keeps the old process on the old inode.
-    # Restart an active unit so the service runs the new version; a unit the
-    # user stopped stays stopped.
-    service_unit=dev.sagitta.service
-    if command -v systemctl >/dev/null 2>&1 &&
-        systemctl --user is-active --quiet "$service_unit" 2>/dev/null; then
-        systemctl --user restart "$service_unit" ||
-            fail 'could not restart the Sagitta service'
-    fi
+    add_to_path
 
     if [ "$add_skills" -eq 1 ]; then
         "$executable" install skills ||
@@ -416,13 +444,14 @@ else
         fi
     fi
 
-    case ":$PATH:" in
-        *":$bin_dir:"*) ;;
-        *) printf 'Add %s to your PATH to run sagitta by name.\n' "$bin_dir" ;;
-    esac
-
-    printf '\nTo run the background service, register the systemd user unit:\n'
-    printf '  %s --home %s service install\n' "$executable" "$data_dir"
-    printf 'Then check it with: sagitta service status\n'
+    if ! "$executable" --home "$data_dir" service install; then
+        printf 'Could not register the Sagitta background service.\n' >&2
+        printf 'Register it later with:\n' >&2
+        printf '  %s --home %s service install\n' "$executable" "$data_dir" >&2
+        printf 'Check it with: sagitta service status\n' >&2
+    fi
+    printf 'Next steps:\n'
+    printf '  Enable the Web dashboard: sagitta install web\n'
+    printf '  Check the service: sagitta service status\n'
 fi
 }
