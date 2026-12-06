@@ -51,13 +51,10 @@ func providerPageFrom(ps core.ProviderSettings) providerPage {
 }
 
 func providerRoutesFormFrom(routes core.ProviderRoutes) providerRoutesForm {
-	form := providerRoutesForm{
-		Planner: routeForms(routes.Planner),
-		Runtime: routeForms(routes.Runtime),
-	}
+	// Each list gets one blank row so the form can append a target.
 	return providerRoutesForm{
-		Planner: append(form.Planner, routeTargetForm{}),
-		Runtime: append(form.Runtime, routeTargetForm{}),
+		Planner: append(routeForms(routes.Planner), routeTargetForm{}),
+		Runtime: append(routeForms(routes.Runtime), routeTargetForm{}),
 	}
 }
 
@@ -78,7 +75,7 @@ func (b *browser) addProviderForm(w http.ResponseWriter, r *http.Request) {
 	req := providerRequestFrom(values, values.Get("name"))
 	ps, err := b.core.AddProvider(req.ProviderConfig, req.Planner, req.Runtime)
 	if err != nil {
-		b.providerFailure(w, r, err, func(page *providerPage) {
+		b.providerFailure(w, err, func(page *providerPage) {
 			page.Add = providerFormFrom(values, values.Get("name"))
 		})
 		return
@@ -108,15 +105,20 @@ func (b *browser) editProviderForm(w http.ResponseWriter, r *http.Request) {
 	}
 	if !found {
 		err = &core.Error{Code: core.CodeNotFound, Message: fmt.Sprintf("provider %q not found", name)}
-		b.providerFailure(w, r, err, func(page *providerPage) {
+		b.providerFailure(w, err, func(page *providerPage) {
 			page.Edit[name] = providerFormFromEditRequest(values, name)
 		})
 		return
 	}
 	req := providerRequestFrom(editProviderValues(values, name, existing, current), name)
+	// A provider that already holds a role keeps it, and editing an unrelated
+	// field must not clear its ordered routes: Core resets the route list when
+	// a provider is made planner or runtime.
+	req.Planner = req.Planner && current.Planner != name
+	req.Runtime = req.Runtime && current.Runtime != name
 	ps, err := b.core.SetProvider(req.ProviderConfig, req.Planner, req.Runtime)
 	if err != nil {
-		b.providerFailure(w, r, err, func(page *providerPage) {
+		b.providerFailure(w, err, func(page *providerPage) {
 			page.Edit[name] = providerFormFromEditRequest(values, name)
 		})
 		return
@@ -131,7 +133,7 @@ func (b *browser) removeProviderForm(w http.ResponseWriter, r *http.Request) {
 	}
 	ps, err := b.core.RemoveProvider(r.PathValue("name"))
 	if err != nil {
-		b.providerFailure(w, r, err, nil)
+		b.providerFailure(w, err, nil)
 		return
 	}
 	renderProviderSuccess(w, ps, "Provider removed.")
@@ -145,14 +147,14 @@ func (b *browser) saveProviderRoutesForm(w http.ResponseWriter, r *http.Request)
 	}
 	routes, countErr := providerRoutesFrom(values)
 	if countErr != nil {
-		b.providerFailure(w, r, countErr, func(page *providerPage) {
+		b.providerFailure(w, countErr, func(page *providerPage) {
 			page.Routes = providerRoutesFormFromValues(values)
 		})
 		return
 	}
 	ps, err := b.core.SetProviderRoutes(routes)
 	if err != nil {
-		b.providerFailure(w, r, err, func(page *providerPage) {
+		b.providerFailure(w, err, func(page *providerPage) {
 			page.Routes = providerRoutesFormFromValues(values)
 		})
 		return
@@ -169,7 +171,7 @@ func (b *browser) saveProviderRolesForm(w http.ResponseWriter, r *http.Request) 
 	roles := providerRolesForm{Planner: values.Get("planner"), Runtime: values.Get("runtime")}
 	ps, err := b.core.SetProviderRoles(roles.Planner, roles.Runtime)
 	if err != nil {
-		b.providerFailure(w, r, err, func(page *providerPage) {
+		b.providerFailure(w, err, func(page *providerPage) {
 			page.Roles = roles
 		})
 		return
@@ -177,7 +179,7 @@ func (b *browser) saveProviderRolesForm(w http.ResponseWriter, r *http.Request) 
 	renderProviderSuccess(w, ps, "Default roles saved.")
 }
 
-func (b *browser) providerFailure(w http.ResponseWriter, _ *http.Request, err error, restore func(*providerPage)) {
+func (b *browser) providerFailure(w http.ResponseWriter, err error, restore func(*providerPage)) {
 	current, getErr := b.core.Providers()
 	if getErr != nil {
 		pageError(w, getErr)

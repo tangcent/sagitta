@@ -67,14 +67,15 @@ installs Sagitta in `~/.local/bin` (or `--bin-dir`), and verifies the executable
 before replacing an older one. When the directory is not already on `PATH`, the
 installer appends it to your shell profile; open a new terminal or source that
 profile to use `sagitta` in the current shell. It then calls `sagitta service
-install`, which registers or refreshes the systemd user unit, restarts an active
-service, and waits for the socket to respond. If there is no systemd user
+install`, which registers or refreshes the systemd user unit, starts or restarts
+the service, and waits for the socket to respond. If there is no systemd user
 session, the CLI is still installed: the installer prints a warning with the
 exact `sagitta service install` command and `sagitta service status` to check
 later.
 
 `service install` writes `~/.config/systemd/user/sagitta.service`, runs
-`systemctl --user daemon-reload` and `systemctl --user enable --now`, and waits
+`systemctl --user daemon-reload`, enables the unit, restarts it so a first
+install starts the service and an upgrade runs the new version, and waits
 for the service to respond. It needs a working `systemctl --user` (a systemd
 user session). The service runs `sagitta serve --home DIR` as your user and
 restarts if it stops. The default data directory is `$XDG_DATA_HOME/sagitta`,

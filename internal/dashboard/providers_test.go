@@ -129,6 +129,54 @@ func TestProviderEditForm(t *testing.T) {
 	h.post("/providers/missing/edit", url.Values{"edit_missing_type": {"anthropic"}}, http.StatusNotFound, "not found", "Providers")
 }
 
+func TestProviderEditKeepsRoutesUnlessTheRoleChanges(t *testing.T) {
+	h := newDashboardHarness(t)
+	for _, name := range []string{"claude", "fallback"} {
+		if _, err := h.c.SetProvider(core.ProviderConfig{
+			Name: name, Type: "anthropic", Model: "claude-fixture", APIKeyRef: "env:" + strings.ToUpper(name) + "_KEY",
+		}, true, true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := h.c.SetProviderRoles("claude", "claude"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.c.SetProviderRoutes(core.ProviderRoutes{
+		Planner: []model.Selection{{Provider: "claude", Model: "planner-model"}},
+		Runtime: []model.Selection{{Provider: "claude", Model: "runtime-model"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// The edit form re-sends the prefilled role checkboxes. Editing the model
+	// alone must not clear the ordered routes.
+	h.post("/providers/claude/edit", url.Values{
+		"edit_claude_type": {"anthropic"}, "edit_claude_model": {"claude-new"},
+		"edit_claude_planner": {"on"}, "edit_claude_runtime": {"on"},
+	}, http.StatusOK, "Provider updated.")
+	ps, err := h.c.Providers()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ps.Planner != "claude" || ps.Runtime != "claude" ||
+		len(ps.Routes.Planner) != 1 || len(ps.Routes.Runtime) != 1 {
+		t.Fatalf("editing an unrelated field cleared roles or routes: %+v", ps)
+	}
+
+	// Making another provider the planner still resets the planner routes.
+	h.post("/providers/fallback/edit", url.Values{
+		"edit_fallback_type": {"anthropic"}, "edit_fallback_model": {"claude-fixture"},
+		"edit_fallback_planner": {"on"},
+	}, http.StatusOK, "Provider updated.")
+	ps, err = h.c.Providers()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ps.Planner != "fallback" || len(ps.Routes.Planner) != 0 || len(ps.Routes.Runtime) != 1 {
+		t.Fatalf("planner change did not reset its routes: %+v", ps)
+	}
+}
+
 func TestProviderRemoveForm(t *testing.T) {
 	h := newDashboardHarness(t)
 	for _, name := range []string{"claude", "fallback"} {

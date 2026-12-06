@@ -20,12 +20,21 @@ func (b *browser) tools(w http.ResponseWriter, _ *http.Request) {
 }
 
 func (b *browser) toolForm(w http.ResponseWriter, r *http.Request) {
-	values, err := formValues(w, r)
+	// Load the catalog first so a rejected submission still shows what is
+	// already published instead of the empty state.
+	all, err := b.core.ListTools()
 	if err != nil {
-		render(w, http.StatusBadRequest, "tools", "Tools", toolsPage{Error: err.Error()})
+		pageError(w, err)
 		return
 	}
-	page := toolsPage{Definition: values.Get("definition")}
+	page := toolsPage{Tools: latestToolViews(all)}
+	values, err := formValues(w, r)
+	if err != nil {
+		page.Error = err.Error()
+		render(w, http.StatusBadRequest, "tools", "Tools", page)
+		return
+	}
+	page.Definition = values.Get("definition")
 	action := values.Get("action")
 	if action != "review" && action != "publish" {
 		page.Error = "Choose Review or Publish."
@@ -56,7 +65,7 @@ func (b *browser) toolForm(w http.ResponseWriter, r *http.Request) {
 		}
 		page.Result = &toolPublishResult{Ref: fmt.Sprintf("%s@%d", tool.Name, tool.Version), Created: created}
 	}
-	all, err := b.core.ListTools()
+	all, err = b.core.ListTools()
 	if err != nil {
 		pageError(w, err)
 		return

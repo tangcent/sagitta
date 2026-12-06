@@ -168,11 +168,12 @@ the browser and planning continues. Writing a test that can reach outside
 Sagitta needs an explicit confirmation. Workflows can also be created and edited
 through the CLI or an agent.
 
-The Tools page lists published versions and can review or publish a pasted
-`tools.Def` JSON document. The Providers page adds, edits and removes provider
-accounts and saves Planner / Runtime routes and default roles. Credential
-references (`key-ref`) are preferred; an inline token uses a password input and
-is never echoed on the page.
+The Tools page lists the latest version of each published tool and can review or
+publish a pasted `tools.Def` JSON document. The Providers page adds, edits and
+removes provider accounts and saves Planner / Runtime routes and default roles.
+Credential references (`key-ref`) are preferred; an inline token uses a password
+input and is never echoed on the page. An inline token is kept when the edit form
+leaves the token field empty.
 
 ## Tasks and tools
 

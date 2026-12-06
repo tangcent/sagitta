@@ -39,7 +39,7 @@ Sagitta plans a task once, here in your session, and then its background service
 - Never ask the user for a credential, put one in a command, workflow, file or message, or read one from the keychain or environment. Credentials stay with the user; Sagitta stores where they live (`env:NAME` or `keychain:SERVICE`). If the user stored one and asks you to connect it, run `sagitta --json connection set <name> --key-ref=<reference>`.
 - Registering approves the workflow to run unattended with the permissions the review shows. Never register without the user's approval in this conversation.
 - Plan for runs that do nothing to be cheap: follow the guide's rules on conditions and state.
-- If the service is not running (`service not running`), tell the user to start it with `sagitta service install`.
+- If the service is not running (`the Sagitta service is not running`), check it with `sagitta service status` and tell the user to register it with `sagitta service install`.
 
 ## Other commands
 

@@ -209,6 +209,15 @@ func TestToolReviewAndPublish(t *testing.T) {
 	if err != nil || len(all) != 1 {
 		t.Fatalf("tool versions: %d, %v", len(all), err)
 	}
+
+	// A rejected definition still shows the published catalog.
+	rejected := h.post("/tools", url.Values{"definition": {"{not json"}, "action": {"publish"}}, http.StatusBadRequest, "tool JSON is invalid")
+	if !strings.Contains(rejected.Body.String(), "fixture.normalize") {
+		t.Fatal("rejected submission hid the published catalog")
+	}
+	if strings.Contains(rejected.Body.String(), "No tools published yet.") {
+		t.Fatal("rejected submission rendered the empty catalog state")
+	}
 }
 
 func TestToolCatalogSafety(t *testing.T) {
