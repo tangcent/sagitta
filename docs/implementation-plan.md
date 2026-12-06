@@ -103,6 +103,7 @@ Decisions made while implementing:
 - Sagitta never downloads or installs anything itself. The install action shows the commands, and the user runs them or approves the agent running them; recheck only verifies the program and registers it. Catalog versions are pinned to releases at least two weeks old when the entry was added.
 - External planners can request curated installation actions. The service planner inspects capability metadata, asks Core for bounded probes and presents setup choices in the same draft. Core can read stored skill instructions, verify a pinned MCP tool declaration, check connection and CLI sign-in, and try a read-only CLI query without forwarding the JSON records to the planner. MCP tool calls go through workflow review and trial.
 - Rechecking an install whose program is still missing does not change the draft's revision, for the same reason as connections.
+- The install action follows the platform's Python layout. On Windows it runs `python -m venv` and uses `Scripts\pip.exe` and `Scripts\<bin>.exe`; elsewhere it keeps `python3` and `bin/`. Recheck treats any regular file at the install path as executable on Windows, where there are no execute bits, and accepts a `<bin>.exe` hint.
 - Registering the installed server is approved by the draft that asked for it: the user saw the package and its commands in the install action, and review still shows each MCP step before the workflow can run.
 - The planner selects commands and arguments from the catalog. Core validates read-only CLI arguments against the adapter's supported command families. A workflow can compute arguments with code, and review shows the code and its permitted operation. The runner starts the program directly with separate arguments.
 - The service finds a program on its own PATH and then in the usual install folders (`/opt/homebrew/bin`, `/usr/local/bin`, `~/.local/bin`, `~/bin`), because a launch agent's PATH has only the system folders. It looks again on every call and does not pin the program's version. The program is the user's own installation and updates on its own, and Sagitta pins its argument templates, which are versioned with the operation.
@@ -269,16 +270,19 @@ fixture, trialed and registered it, and inspected a successful run with zero
 model calls. The MCP session used `task_show`, `task_run`, and `run_show`
 with Codex's normal approval flow for the manual run.
 
-TRAE acceptance remains open. Native desktop acceptance is deferred; installer service registration plus a browser bookmark to the Web dashboard already covers the original background-execution check.
+On December 7, 2026, a TRAE session exercised the installed Skill against isolated Sagitta data on Windows. It created a draft, asked for Fetch, rechecked while the program was still missing, then installed Fetch into a private virtual environment and rechecked successfully. It planned and submitted a workflow, hit the write-confirmation gate, trialed with explicit approval, registered the task, ran it, and inspected the run with zero model calls. Registering an old revision returned `stale_revision`. The MCP server entry was registered in the client configuration and returned its tool list and task state over stdio; calling its tools from a fresh TRAE chat remains to be checked. This environment resolves every host to a non-public address, so the Fetch server refused live requests and the accepted trial used a `result.log` fixture.
+
+Native desktop acceptance is deferred; installer service registration plus a browser bookmark to the Web dashboard already covers the original background-execution check.
 
 ### Next implementation slice
 
 1. Use the isolated lifecycle check as the baseline for entry-point
    acceptance. Record interactive checks separately from automated CLI,
    Web handler, package, and MCP protocol checks.
-2. Repeat the Skill and MCP lifecycle in TRAE and verify the
-   installed-dependency recheck and external-write approval paths in agent
-   hosts. Native desktop validation is deferred.
+2. The Skill lifecycle and the MCP stdio entry point are verified in TRAE.
+   Finish the MCP check by calling its tools from a fresh TRAE chat,
+   including the client's approval prompts. Native desktop validation is
+   deferred.
 
 ## Later routing milestones
 

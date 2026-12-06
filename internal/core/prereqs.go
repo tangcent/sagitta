@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"github.com/tangcent/sagitta/internal/catalog"
@@ -229,7 +230,14 @@ func findProgram(e catalog.Entry, hint string) (string, []string) {
 	var looked []string
 	executable := func(p string) bool {
 		st, err := os.Stat(p)
-		return err == nil && st.Mode().IsRegular() && st.Mode()&0o111 != 0
+		if err != nil || !st.Mode().IsRegular() {
+			return false
+		}
+		// Windows has no execute bits; an existing regular file is enough.
+		if runtime.GOOS == "windows" {
+			return true
+		}
+		return st.Mode()&0o111 != 0
 	}
 	for _, in := range e.Installs {
 		if in.Path != "" {
@@ -239,7 +247,12 @@ func findProgram(e catalog.Entry, hint string) (string, []string) {
 			}
 		}
 	}
-	if hint != "" && filepath.IsAbs(hint) && filepath.Base(hint) == e.Bin {
+	base := filepath.Base(hint)
+	binName := e.Bin
+	if runtime.GOOS == "windows" {
+		binName += ".exe"
+	}
+	if hint != "" && filepath.IsAbs(hint) && (base == e.Bin || base == binName) {
 		looked = append(looked, hint)
 		if executable(hint) {
 			return hint, looked

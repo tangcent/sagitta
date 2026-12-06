@@ -11,6 +11,7 @@ package catalog
 
 import (
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 )
@@ -107,23 +108,36 @@ func Lookup(entries []Entry, name string) (Entry, bool) {
 func pypi(toolsDir, name, title, desc, home, pkg, version, bin string, provides ...string) Entry {
 	venv := filepath.Join(toolsDir, name)
 	spec := pkg + "==" + version
+	python, pip, program := "python3", filepath.Join(venv, "bin", "pip"), filepath.Join(venv, "bin", bin)
+	note := "Needs Python 3.10 or later (check with `python3 --version`). Only Sagitta uses this copy; remove the folder to uninstall."
+	systemNote := "Other programs can use it too. Needs pipx (`brew install pipx`)."
+	if runtime.GOOS == "windows" {
+		python = "python"
+		pip = filepath.Join(venv, "Scripts", "pip.exe")
+		program = filepath.Join(venv, "Scripts", bin+".exe")
+		note = "Needs Python 3.10 or later (check with `python --version`). Only Sagitta uses this copy; remove the folder to uninstall."
+		systemNote = "Other programs can use it too. Needs pipx (`pip install --user pipx`)."
+	}
 	return Entry{Name: name, Title: title, Description: desc, Homepage: home, Provides: provides,
 		Package: "PyPI " + spec, Bin: bin,
 		Installs: []Install{
 			{Scope: ScopeSagitta, Location: venv,
 				Commands: []string{
-					"python3 -m venv " + shellQuote(venv),
-					shellQuote(filepath.Join(venv, "bin", "pip")) + " install " + spec,
+					python + " -m venv " + shellQuote(venv),
+					shellQuote(pip) + " install " + spec,
 				},
-				Path: filepath.Join(venv, "bin", bin),
-				Note: "Needs Python 3.10 or later (check with `python3 --version`). Only Sagitta uses this copy; remove the folder to uninstall."},
+				Path: program,
+				Note: note},
 			{Scope: ScopeSystem, Location: "pipx (usually ~/.local/bin)",
 				Commands: []string{"pipx install " + spec},
-				Note:     "Other programs can use it too. Needs pipx (`brew install pipx`)."},
+				Note:     systemNote},
 		}}
 }
 
 func shellQuote(s string) string {
+	if runtime.GOOS == "windows" {
+		return `"` + s + `"`
+	}
 	if !strings.ContainsAny(s, " '\"$`\\") {
 		return s
 	}
