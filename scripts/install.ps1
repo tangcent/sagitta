@@ -122,7 +122,6 @@ try {
     }
 
     $wasRunning = @(Get-RunningSagitta $target).Count -gt 0
-    $serviceRestarted = $false
     if ($wasRunning) {
         $interactive = $true
         try {
@@ -199,18 +198,12 @@ try {
     }
     Write-Host "Sagitta $Version installed at $target."
 
-    if ($wasRunning) {
-        if ($taskRegistered) {
-            $restart = Invoke-Schtasks -Arguments @('/Run', '/TN', $taskPath)
-            if ($restart.ExitCode -eq 0) {
-                Write-Host 'The Sagitta background service was restarted.'
-                $serviceRestarted = $true
-            } else {
-                Write-Warning "Could not restart the Sagitta background service: $($restart.Output -join ' ')"
-            }
-        } else {
-            Write-Host 'Sagitta was running as a foreground process. Start it again when you are ready.'
-        }
+    $serviceInstalled = $false
+    try {
+        & $target --home $DataDir service install
+        $serviceInstalled = ($LASTEXITCODE -eq 0)
+    } catch {
+        $serviceInstalled = $false
     }
 
     if ($addSkills) {
@@ -226,12 +219,16 @@ try {
         if ($LASTEXITCODE -ne 0) { throw 'Could not register the Codex MCP server.' }
     }
 
-    if (-not $serviceRestarted) {
-        Write-Host ''
-        Write-Host 'To run the background service, register the scheduled task:'
+    if (-not $serviceInstalled) {
+        Write-Warning 'Could not register the Sagitta background service.'
+        Write-Host 'Register it later with:'
         Write-Host "  & '$target' --home '$DataDir' service install"
-        Write-Host 'Then check it with: sagitta service status'
+        Write-Host 'Check it with: sagitta service status'
     }
+    Write-Host ''
+    Write-Host 'Next steps:'
+    Write-Host '  Enable the Web dashboard: sagitta install web'
+    Write-Host '  Check the service: sagitta service status'
 } finally {
     Remove-Item -Recurse -Force -LiteralPath $work -ErrorAction SilentlyContinue
 }

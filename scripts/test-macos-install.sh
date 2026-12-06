@@ -72,7 +72,11 @@ install() {
 installed=$HOME/.local/bin/sagitta
 data=$work/'service data'
 plist=$HOME/Library/LaunchAgents/dev.sagitta.service.plist
-cat "$assets/install.sh" | sh -s -- --archive-dir "$assets" --home "$data"
+install_output=$(cat "$assets/install.sh" | sh -s -- --archive-dir "$assets" --home "$data" 2>&1)
+printf '%s\n' "$install_output"
+printf '%s\n' "$install_output" | grep -q '^Next steps:$'
+printf '%s\n' "$install_output" | grep -q 'sagitta install web'
+printf '%s\n' "$install_output" | grep -q 'sagitta service status'
 [ -x "$installed" ]
 [ -f "$TEST_LAUNCHCTL.loaded" ]
 [ "$(/usr/libexec/PlistBuddy -c 'Print :ProgramArguments:0' "$plist")" = "$(cd "$(dirname "$installed")" && pwd -P)/sagitta" ]

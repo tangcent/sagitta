@@ -68,7 +68,7 @@ func (c *Client) DoContext(ctx context.Context, method, path string, query url.V
 	if err != nil {
 		var op *net.OpError
 		if errors.As(err, &op) {
-			return nil, fmt.Errorf("%w (socket %s); start it with `sagitta serve` or `sagitta service install`", ErrNotRunning, c.Socket)
+			return nil, fmt.Errorf("%w (socket %s); check it with `sagitta service status`, or register it with `sagitta service install`", ErrNotRunning, c.Socket)
 		}
 		return nil, err
 	}

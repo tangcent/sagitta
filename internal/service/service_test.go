@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/tangcent/sagitta/internal/client"
@@ -89,6 +90,12 @@ func TestCLIContractOverSocket(t *testing.T) {
 
 	_, err = client.New(filepath.Join(dir, "missing.sock")).Do("GET", "/v1/health", nil, nil, nil)
 	if !errors.Is(err, client.ErrNotRunning) {
+		t.Fatalf("missing socket: %v", err)
+	}
+	msg := err.Error()
+	statusAt := strings.Index(msg, "sagitta service status")
+	installAt := strings.Index(msg, "sagitta service install")
+	if statusAt < 0 || installAt < 0 || statusAt > installAt || strings.Contains(msg, "sagitta serve") {
 		t.Fatalf("missing socket: %v", err)
 	}
 }

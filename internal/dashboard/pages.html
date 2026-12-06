@@ -17,6 +17,8 @@
           <a href="/" {{if or (eq .Name "tasks") (eq .Name "task")}}aria-current="page"{{end}}>Tasks</a>
           <a href="/drafts" {{if or (eq .Name "drafts") (eq .Name "draft-form") (eq .Name "draft")}}aria-current="page"{{end}}>Drafts</a>
           <a href="/runs" {{if or (eq .Name "run") (eq .Name "runs")}}aria-current="page"{{end}}>Runs</a>
+          <a href="/tools" {{if eq .Name "tools"}}aria-current="page"{{end}}>Tools</a>
+          <a href="/providers" {{if eq .Name "providers"}}aria-current="page"{{end}}>Providers</a>
         </nav>
       {{end}}
     </div>
@@ -27,6 +29,8 @@
     {{else if eq .Name "drafts"}}{{template "drafts" .Data}}
     {{else if eq .Name "draft-form"}}{{template "draft-form" .Data}}
     {{else if eq .Name "draft"}}{{template "draft" .Data}}
+    {{else if eq .Name "tools"}}{{template "tools" .Data}}
+    {{else if eq .Name "providers"}}{{template "providers" .Data}}
     {{else if eq .Name "runs"}}{{template "history" .Data}}
     {{else if eq .Name "run"}}{{template "run" .Data}}
     {{else if eq .Name "signin"}}
@@ -512,4 +516,147 @@
   </div>
   <p class="muted">Adding, removing and moving rows updates this form only. Choose Save steps to submit the result for review.</p>
 </form>
+{{end}}
+
+{{define "tools"}}
+<h1>Tools</h1>
+{{if .Error}}<p class="notice">{{.Error}}</p>{{end}}
+{{with .Result}}
+<p class="panel">{{if .Created}}Published tool {{.Ref}}{{else}}Tool {{.Ref}} already has this exact content; nothing new was published.{{end}}</p>
+{{end}}
+{{if .Tools}}
+<div class="table-wrap">
+  <table>
+    <caption class="sr-only">Published tools</caption>
+    <thead><tr><th scope="col">Tool</th><th scope="col">Latest version</th><th scope="col">Effect</th><th scope="col">Description</th></tr></thead>
+    <tbody>
+    {{range .Tools}}
+      <tr><th scope="row">{{.Name}}</th><td>v{{.Version}}</td><td>{{.Effect}}</td><td>{{.Description}}</td></tr>
+    {{end}}
+    </tbody>
+  </table>
+</div>
+{{else}}
+<p class="panel empty">No tools published yet.</p>
+{{end}}
+{{with .Review}}
+<details class="panel" open><summary>Review</summary>
+<dl class="summary">
+  <div><dt>Ref</dt><dd><code>{{.Ref}}</code></dd></div>
+  <div><dt>Description</dt><dd>{{.Description}}</dd></div>
+  <div><dt>Effect</dt><dd>{{.Effect}}</dd></div>
+  <div><dt>ContentHash</dt><dd><code>{{.ContentHash}}</code></dd></div>
+</dl>
+{{if .Effects}}<h2>Effects</h2><ul>{{range .Effects}}<li>{{.}}</li>{{end}}</ul>{{end}}
+<h2>Code</h2><pre><code>{{.Source}}</code></pre>
+<details><summary>Permissions</summary><pre>{{json .Permissions}}</pre></details>
+</details>
+{{if $.Existing}}<p class="panel">Identical to the published version; publish will not create a new version.</p>{{end}}
+{{end}}
+<form class="panel editor" method="post" action="/tools">
+  <div class="field">
+    <label for="tool-definition">Tool definition JSON</label>
+    <textarea id="tool-definition" name="definition" rows="20" spellcheck="false" required>{{.Definition}}</textarea>
+    <p class="muted">Review shows what would be published without writing. Publish approves exactly this JSON and records source as "cli".</p>
+  </div>
+  <div class="actions">
+    <button type="submit" name="action" value="review">Review</button>
+    <button type="submit" name="action" value="publish" class="primary">Publish</button>
+  </div>
+</form>
+<a class="back" href="/tools">Back to tools</a>
+{{end}}
+
+{{define "providers"}}
+<h1>Providers</h1>
+{{if .Error}}<p class="notice">{{.Error}}</p>{{end}}
+{{with .Notice}}<p class="panel">{{.}}</p>{{end}}
+<dl class="summary panel">
+  <div><dt>Planner</dt><dd>{{if .Settings.Planner}}<code>{{.Settings.Planner}}</code>{{else}}Not set{{end}}</dd></div>
+  <div><dt>Runtime</dt><dd>{{if .Settings.Runtime}}<code>{{.Settings.Runtime}}</code>{{else}}Not set{{end}}</dd></div>
+</dl>
+{{if .Settings.Routes.Planner}}<ol>{{range .Settings.Routes.Planner}}<li>{{.Provider}} · <code>{{.Model}}</code></li>{{end}}</ol>{{else}}<p class="muted">Planner routes: existing provider default.</p>{{end}}
+{{if .Settings.Routes.Runtime}}<ol>{{range .Settings.Routes.Runtime}}<li>{{.Provider}} · <code>{{.Model}}</code></li>{{end}}</ol>{{else}}<p class="muted">Runtime routes: existing provider default.</p>{{end}}
+{{if .Settings.Providers}}
+<div class="table-wrap">
+  <table>
+    <caption class="sr-only">Model providers</caption>
+    <thead><tr><th scope="col">Name</th><th scope="col">Type</th><th scope="col">Model</th><th scope="col">Credential</th><th scope="col">Roles</th></tr></thead>
+    <tbody>
+    {{range .Settings.Providers}}
+      <tr>
+        <th scope="row">{{.Name}}</th>
+        <td>{{.Type}}</td>
+        <td>{{.Model}}</td>
+        <td>{{if eq .Type "codex"}}(Codex CLI sign-in){{else if .InlineCredential}}(inline token){{else if .APIKeyRef}}<code>{{.APIKeyRef}}</code>{{else}}(SDK default){{end}}</td>
+        <td>{{if eq $.Settings.Planner .Name}}planner {{end}}{{if eq $.Settings.Runtime .Name}}runtime{{end}}</td>
+      </tr>
+    {{end}}
+    </tbody>
+  </table>
+</div>
+{{else}}
+<p class="panel empty">No model providers configured.</p>
+{{end}}
+<details class="panel"><summary>Add provider</summary>
+<form class="editor" method="post" action="/providers">
+  <div class="field"><label for="provider-name">Name</label><input id="provider-name" name="name" value="{{.Add.Name}}"><p class="muted">Leave empty to let Sagitta choose a unique name.</p></div>
+  <div class="field"><label for="provider-type">Type</label><select id="provider-type" name="type"><option value="" {{if not .Add.Type}}selected{{end}}>Choose a type</option><option value="anthropic" {{if eq .Add.Type "anthropic"}}selected{{end}}>Claude</option><option value="deepseek" {{if eq .Add.Type "deepseek"}}selected{{end}}>DeepSeek</option><option value="codex" {{if eq .Add.Type "codex"}}selected{{end}}>Codex CLI</option></select></div>
+  <div class="field"><label for="provider-model">Model</label><input id="provider-model" name="model" value="{{.Add.Model}}"></div>
+  <div class="field"><label for="provider-effort">Effort</label><input id="provider-effort" name="effort" value="{{.Add.Effort}}"></div>
+  <div class="field"><label for="provider-key-ref">Key ref</label><input id="provider-key-ref" name="key_ref" value="{{.Add.APIKeyRef}}"><p class="muted">Preferred credential reference, such as <code>env:NAME</code> or <code>keychain:SERVICE</code>.</p></div>
+  <div class="field"><label for="provider-base-url">Base URL</label><input id="provider-base-url" name="base_url" value="{{.Add.BaseURL}}"></div>
+  <div class="field"><label for="provider-cli-path">Codex CLI path</label><input id="provider-cli-path" name="cli_path" value="{{.Add.CLIPath}}"></div>
+  <div class="field"><label><input type="checkbox" name="planner" {{if .Add.Planner}}checked{{end}}> Use for planning</label></div>
+  <div class="field"><label><input type="checkbox" name="runtime" {{if .Add.Runtime}}checked{{end}}> Use for model steps</label></div>
+  <details><summary>Inline token</summary>
+    <div class="field"><label for="provider-token">Token</label><input id="provider-token" type="password" name="token" autocomplete="off" maxlength="4096"><p class="muted">Leave empty to use key-ref or the provider's own lookup.</p></div>
+  </details>
+  <div class="actions"><button type="submit" class="primary">Add provider</button></div>
+</form>
+</details>
+{{range $name, $form := .Edit}}
+<details class="panel"><summary>Edit {{$name}}</summary>
+<form class="editor" method="post" action="/providers/{{$form.PathName}}/edit">
+  <div class="field"><label for="edit-type-{{$name}}">Type</label><select id="edit-type-{{$name}}" name="edit_{{$name}}_type"><option value="" {{if not $form.Type}}selected{{end}}>Choose a type</option><option value="anthropic" {{if eq $form.Type "anthropic"}}selected{{end}}>Claude</option><option value="deepseek" {{if eq $form.Type "deepseek"}}selected{{end}}>DeepSeek</option><option value="codex" {{if eq $form.Type "codex"}}selected{{end}}>Codex CLI</option></select></div>
+  <div class="field"><label for="edit-model-{{$name}}">Model</label><input id="edit-model-{{$name}}" name="edit_{{$name}}_model" value="{{$form.Model}}"></div>
+  <div class="field"><label for="edit-effort-{{$name}}">Effort</label><input id="edit-effort-{{$name}}" name="edit_{{$name}}_effort" value="{{$form.Effort}}"></div>
+  <div class="field"><label for="edit-key-ref-{{$name}}">Key ref</label><input id="edit-key-ref-{{$name}}" name="edit_{{$name}}_key_ref" value="{{$form.APIKeyRef}}"></div>
+  <div class="field"><label for="edit-base-url-{{$name}}">Base URL</label><input id="edit-base-url-{{$name}}" name="edit_{{$name}}_base_url" value="{{$form.BaseURL}}"></div>
+  <div class="field"><label for="edit-cli-path-{{$name}}">Codex CLI path</label><input id="edit-cli-path-{{$name}}" name="edit_{{$name}}_cli_path" value="{{$form.CLIPath}}"></div>
+  <div class="field"><label><input type="checkbox" name="edit_{{$name}}_planner" {{if $form.Planner}}checked{{end}}> Use for planning</label></div>
+  <div class="field"><label><input type="checkbox" name="edit_{{$name}}_runtime" {{if $form.Runtime}}checked{{end}}> Use for model steps</label></div>
+  {{if $form.InlineCredential}}<p class="muted">An inline token is stored. Saving without a new token clears it.</p>{{end}}
+  <details><summary>Inline token</summary>
+    <div class="field"><label for="edit-token-{{$name}}">Token</label><input id="edit-token-{{$name}}" type="password" name="edit_{{$name}}_token" autocomplete="off" maxlength="4096"><p class="muted">Leave empty to clear the stored token and use key-ref or the provider's own lookup.</p></div>
+  </details>
+  <div class="actions"><button type="submit" class="primary">Save provider</button></div>
+</form>
+<form method="post" action="/providers/{{$form.PathName}}/remove"><div class="actions"><button type="submit" class="danger">Remove {{$name}}</button></div></form>
+</details>
+{{end}}
+<details class="panel"><summary>Model routes</summary>
+<form class="editor" method="post" action="/providers/routes">
+  <input type="hidden" name="planner_count" value="{{len .Routes.Planner}}">
+  <h2>Planner order</h2>
+  {{range $i, $target := .Routes.Planner}}
+  <div class="input-row"><label>Provider<input name="planner_{{$i}}_provider" value="{{$target.Provider}}"></label><label>Model<input name="planner_{{$i}}_model" value="{{$target.Model}}"></label></div>
+  {{end}}
+  <input type="hidden" name="runtime_count" value="{{len .Routes.Runtime}}">
+  <h2>Runtime order</h2>
+  {{range $i, $target := .Routes.Runtime}}
+  <div class="input-row"><label>Provider<input name="runtime_{{$i}}_provider" value="{{$target.Provider}}"></label><label>Model<input name="runtime_{{$i}}_model" value="{{$target.Model}}"></label></div>
+  {{end}}
+  <p class="muted">Leave a row empty to remove it. Core checks provider names, model IDs and duplicates.</p>
+  <div class="actions"><button type="submit" class="primary">Save routes</button></div>
+</form>
+</details>
+<details class="panel"><summary>Default roles</summary>
+<form class="editor" method="post" action="/providers/roles">
+  <div class="field"><label for="roles-planner">Planner</label><select id="roles-planner" name="planner"><option value="" {{if not $.Roles.Planner}}selected{{end}}>Not set</option>{{range $.Settings.Providers}}{{if ne .Type "codex"}}<option value="{{.Name}}" {{if eq .Name $.Roles.Planner}}selected{{end}}>{{.Name}}</option>{{end}}{{end}}</select></div>
+  <div class="field"><label for="roles-runtime">Runtime</label><select id="roles-runtime" name="runtime"><option value="" {{if not $.Roles.Runtime}}selected{{end}}>Not set</option>{{range $.Settings.Providers}}<option value="{{.Name}}" {{if eq .Name $.Roles.Runtime}}selected{{end}}>{{.Name}}</option>{{end}}</select></div>
+  <div class="actions"><button type="submit" class="primary">Save roles</button></div>
+</form>
+</details>
+<a class="back" href="/">Back to tasks</a>
 {{end}}
