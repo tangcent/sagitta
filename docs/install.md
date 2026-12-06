@@ -31,7 +31,7 @@ curl -fsSL "https://github.com/tangcent/sagitta/releases/download/$version/insta
 rm -f "$installer"
 ```
 
-The installer selects the Apple Silicon or Intel archive, verifies its SHA-256 checksum, installs Sagitta in `~/.local/bin`, and registers the per-user service with launchd. It waits for the service to respond before reporting success. Add `~/.local/bin` to your shell's `PATH` if it is missing. The service starts at login and runs after you close the terminal. Check it with `sagitta service status`.
+The installer selects the Apple Silicon or Intel archive, verifies its SHA-256 checksum, installs Sagitta in `~/.local/bin`, and registers the per-user service with launchd. It waits for the service to respond before reporting success. It adds `~/.local/bin` to your shell profile when the directory is not already on `PATH`; open a new terminal or source that profile to use `sagitta` in the current shell. The service starts at login and runs after you close the terminal. Check it with `sagitta service status`.
 
 For an offline install, put `install.sh`, the matching `.tar.gz`, and `SHA256SUMS` from the same release in one directory and run `sh install.sh vX.Y.Z --archive-dir .`. Set the executable location with `--bin-dir` and the service data location with `--home`. The default data location is `~/Library/Application Support/Sagitta` (or `SAGITTA_HOME` if set during the first install).
 
@@ -62,9 +62,10 @@ rm -f "$installer"
 
 The installer selects the amd64 or arm64 archive, verifies its SHA-256 checksum,
 installs Sagitta in `~/.local/bin` (or `--bin-dir`), and verifies the executable
-before replacing an older one. Add `~/.local/bin` to your shell's `PATH` if it
-is missing. It does not register the background service: do that yourself with
-the systemd user unit:
+before replacing an older one. When the directory is not already on `PATH`, the
+installer appends it to your shell profile; open a new terminal or source that
+profile to use `sagitta` in the current shell. It does not register the
+background service: do that yourself with the systemd user unit:
 
 ```sh
 sagitta service install
@@ -125,7 +126,8 @@ because it has no baked-in tag.
 The installer selects the amd64 or arm64 `.zip`, verifies its SHA-256 checksum
 with `Get-FileHash`, installs `sagitta.exe` in
 `%LOCALAPPDATA%\Programs\Sagitta` (or `-BinDir`) and adds that directory to the
-user PATH. Reopen PowerShell to pick up the new PATH. The data directory is
+user PATH. Open a new terminal, or refresh PATH in the current one, to pick it
+up. The data directory is
 `%APPDATA%\Sagitta` (or `-DataDir`). Register the background service as a
 logon-triggered Scheduled Task:
 

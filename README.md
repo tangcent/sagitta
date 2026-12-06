@@ -55,10 +55,11 @@ curl -fsSL https://github.com/tangcent/sagitta/releases/latest/download/install.
 <summary>What the installer does</summary>
 
 The installer picks the right archive, verifies its SHA-256 checksum, and
-installs `sagitta` in `~/.local/bin`; add that folder to your `PATH` if it is
-missing. On macOS it also registers the background service; on Linux run
-`sagitta service install` once to start it at login. Code steps need bubblewrap
-on Linux. You can also [build from source](#development).
+installs `sagitta` in `~/.local/bin`. It adds that folder to your shell profile;
+open a new terminal or source the profile to use it. On macOS it also registers
+the background service; on Linux run `sagitta service install` once to start it
+at login. Code steps need bubblewrap on Linux. You can also
+[build from source](#development).
 
 </details>
 
@@ -75,10 +76,11 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://github.com/t
 
 The installer picks the amd64 or arm64 archive, verifies its SHA-256 checksum
 with `Get-FileHash`, installs `sagitta.exe` under
-`%LOCALAPPDATA%\Programs\Sagitta`, and adds that folder to the user PATH.
-Reopen the shell afterwards. Run `sagitta service install` to start the
-background service, then `sagitta service status` to check it. Code steps do
-not run on Windows; fixed operation steps and model steps do.
+`%LOCALAPPDATA%\Programs\Sagitta`, and adds that folder to the user PATH. Open a
+new terminal afterwards, or refresh `$env:Path` in the current one. Run
+`sagitta service install` to start the background service, then
+`sagitta service status` to check it. Code steps do not run on Windows; fixed
+operation steps and model steps do.
 
 </details>
 

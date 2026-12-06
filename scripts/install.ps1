@@ -184,7 +184,10 @@ try {
         if (-not ($entries -contains $BinDir)) {
             $newPath = if ($userPath) { "$userPath;$BinDir" } else { $BinDir }
             [Environment]::SetEnvironmentVariable('Path', $newPath, 'User')
-            Write-Host "Added $BinDir to the user PATH. Restart your shell to pick it up."
+            $env:Path = "$env:Path;$BinDir"
+            Write-Host "Added $BinDir to the user PATH."
+            Write-Host 'Open a new terminal to pick it up, or refresh this one:'
+            Write-Host '  $env:Path = [Environment]::GetEnvironmentVariable("Path","Machine") + ";" + [Environment]::GetEnvironmentVariable("Path","User")'
         }
     } catch {
         if ($hadPrevious) {
