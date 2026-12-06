@@ -111,7 +111,7 @@ if [ "$platform" = windows ]; then
         download "$installer" "https://github.com/tangcent/sagitta/releases/download/$version/install.ps1"
     fi
 
-    set -- -NoProfile -NonInteractive -ExecutionPolicy Bypass -File \
+    set -- -NoProfile -ExecutionPolicy Bypass -File \
         "$(windows_path "$installer")" -Version "$version"
     if [ -n "$bin_dir" ]; then
         set -- "$@" -BinDir "$(windows_path "$bin_dir")"
@@ -379,6 +379,16 @@ else
     # A failure configuring an optional component must leave the base installed.
     installed=0
     printf 'Sagitta %s installed at %s.\n' "$version" "$executable"
+
+    # Replacing a running executable keeps the old process on the old inode.
+    # Restart an active unit so the service runs the new version; a unit the
+    # user stopped stays stopped.
+    service_unit=dev.sagitta.service
+    if command -v systemctl >/dev/null 2>&1 &&
+        systemctl --user is-active --quiet "$service_unit" 2>/dev/null; then
+        systemctl --user restart "$service_unit" ||
+            fail 'could not restart the Sagitta service'
+    fi
 
     if [ "$add_skills" -eq 1 ]; then
         "$executable" install skills ||

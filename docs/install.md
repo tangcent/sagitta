@@ -80,6 +80,11 @@ or `~/.local/share/sagitta` when `XDG_DATA_HOME` is unset; `SAGITTA_HOME`
 overrides it on a first install. Code steps need bubblewrap (`bwrap`) on Linux;
 without it those steps are refused rather than run unsandboxed.
 
+When the unit is already active, the installer restarts it after replacing the
+executable, so the service runs the new version. It does not register or start
+a unit that was not there, so a first install still needs `sagitta service
+install`.
+
 For an offline install, put `install.sh`, the matching `.tar.gz`, and
 `SHA256SUMS` from the same release in one directory and run
 `sh install.sh vX.Y.Z --archive-dir .`. Set the executable location with
@@ -134,6 +139,10 @@ The task runs `sagitta serve --home DIR` at logon as your user through
 XML without installing it. Code steps are not available on Windows; fixed
 operation steps and model steps work there.
 
+If Sagitta is already running, the installer asks before stopping it, then
+starts the registered Scheduled Task again once the executable is replaced. A
+foreground `sagitta serve` process has to be started again by hand.
+
 For an offline install, put `install.ps1`, the matching `.zip`, and
 `SHA256SUMS` from the same release in one directory and run:
 
@@ -187,10 +196,11 @@ directory, add the corresponding `--home`/`-DataDir` to CLI commands or set
   present. The service may interrupt an in-progress run during upgrade, so
   check `sagitta run list` if a task was active.
 - **Linux.** The installer restores the previous executable if the replacement
-  itself fails. The systemd unit is registered separately: re-run
-  `sagitta service install` to refresh it when its definition changed. If the
-  new service fails to respond, `service install` reports the log path; install
-  the previous version again to roll back.
+  itself fails. An active systemd unit is restarted after the replacement, so
+  the service runs the new version. The unit definition is registered
+  separately: re-run `sagitta service install` to refresh it when its definition
+  changed. If the new service fails to respond, `service install` reports the
+  log path; install the previous version again to roll back.
 - **Windows.** The installer backs up the previous executable and restores it
   if the PATH update fails. Re-run `sagitta service install` to refresh the
   Scheduled Task when its definition changed. If the new service fails to
