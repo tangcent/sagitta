@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -146,7 +147,12 @@ func TestCuratedCatalog(t *testing.T) {
 		t.Fatal("empty catalog")
 	}
 	for _, e := range entries {
-		if !strings.Contains(e.Package, "==") || len(e.Installs) != 2 || e.Installs[0].Path != "/data/Sagitta/tools/"+e.Name+"/bin/"+e.Bin {
+		suffix := filepath.Join("bin", e.Bin)
+		if runtime.GOOS == "windows" {
+			suffix = filepath.Join("Scripts", e.Bin+".exe")
+		}
+		wantPath := filepath.Join("/data/Sagitta/tools", e.Name, suffix)
+		if !strings.Contains(e.Package, "==") || len(e.Installs) != 2 || e.Installs[0].Path != wantPath {
 			t.Fatalf("entry %s: %+v", e.Name, e)
 		}
 		pin := strings.TrimPrefix(e.Package, "PyPI ")
