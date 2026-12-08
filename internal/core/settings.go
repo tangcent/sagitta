@@ -32,6 +32,9 @@ type ProviderConfig struct {
 	BaseURL   string `json:"base_url,omitempty"`
 	CLIPath   string `json:"cli_path,omitempty"`
 	Token     string `json:"-"`
+	// ClearToken removes a stored inline token on a write. It distinguishes
+	// an explicit clear from omitting the token, which keeps the stored one.
+	ClearToken bool `json:"-"`
 	// InlineCredential reports whether a token is stored for this provider.
 	// It is derived on read, returned to clients, and cleared before writes.
 	InlineCredential bool `json:"inline_credential,omitempty"`
@@ -184,8 +187,9 @@ func (c *Core) setProviderWithRoles(p ProviderConfig, asPlanner, asRuntime, defa
 		return ProviderSettings{}, errf(CodeInvalid, "provider name must match %s", namePattern)
 	}
 	// Replacing a provider keeps its inline token unless the new settings
-	// name a different credential (a token or key-ref) or change its type.
-	if p.Token == "" && p.APIKeyRef == "" && p.Type != "codex" && tokens[p.Name] != "" {
+	// name a different credential (a token or key-ref), clear it explicitly,
+	// or change the type.
+	if p.Token == "" && !p.ClearToken && p.APIKeyRef == "" && p.Type != "codex" && tokens[p.Name] != "" {
 		for _, existing := range ps.Providers {
 			if existing.Name == p.Name && existing.Type == p.Type {
 				p.Token = tokens[p.Name]
@@ -197,6 +201,9 @@ func (c *Core) setProviderWithRoles(p ProviderConfig, asPlanner, asRuntime, defa
 	}
 	if p.Token != "" && p.APIKeyRef != "" {
 		return ProviderSettings{}, errf(CodeInvalid, "use either token or key-ref, not both")
+	}
+	if p.ClearToken && p.Token != "" {
+		return ProviderSettings{}, errf(CodeInvalid, "use either token or clear-token, not both")
 	}
 	switch p.Type {
 	case "anthropic":

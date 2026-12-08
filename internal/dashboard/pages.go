@@ -58,6 +58,7 @@ type providerForm struct {
 	Planner          bool
 	Runtime          bool
 	InlineCredential bool
+	ClearToken       bool
 }
 
 type providerRoutesForm struct {

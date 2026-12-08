@@ -180,3 +180,47 @@ func TestSetProviderKeepsInlineToken(t *testing.T) {
 		t.Fatalf("adding an existing name should conflict: %v", err)
 	}
 }
+
+func TestClearProviderInlineToken(t *testing.T) {
+	c, st := providerTestCore(t, nil)
+	if _, err := c.AddProvider(ProviderConfig{Name: "claude", Type: "anthropic", Token: "stored"}, false, false); err != nil {
+		t.Fatal(err)
+	}
+	ps, err := c.SetProvider(ProviderConfig{Name: "claude", Type: "anthropic", ClearToken: true}, false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ps.Providers[0].InlineCredential || ps.Providers[0].APIKeyRef != "" {
+		t.Fatalf("explicit clear kept the inline credential: %+v", ps.Providers[0])
+	}
+	var tokens map[string]string
+	if _, err := st.GetSetting("provider_tokens", &tokens); err != nil || tokens["claude"] != "" {
+		t.Fatalf("token after clear: %+v, %v", tokens, err)
+	}
+	// Clearing again stays a no-op instead of failing.
+	if _, err := c.SetProvider(ProviderConfig{Name: "claude", Type: "anthropic", ClearToken: true}, false, false); err != nil {
+		t.Fatal(err)
+	}
+	// A token and an explicit clear contradict each other.
+	if _, err := c.SetProvider(ProviderConfig{Name: "claude", Type: "anthropic", Token: "new", ClearToken: true}, false, false); err == nil || !strings.Contains(err.Error(), "clear-token") {
+		t.Fatalf("token with clear-token should be rejected: %v", err)
+	}
+
+	// DeepSeek falls back to its default environment reference after a clear.
+	if _, err := c.AddProvider(ProviderConfig{Name: "ds", Type: "deepseek", Token: "stored"}, false, false); err != nil {
+		t.Fatal(err)
+	}
+	ps, err = c.SetProvider(ProviderConfig{Name: "ds", Type: "deepseek", ClearToken: true}, false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ds ProviderConfig
+	for _, p := range ps.Providers {
+		if p.Name == "ds" {
+			ds = p
+		}
+	}
+	if ds.InlineCredential || ds.APIKeyRef != model.DefaultDeepSeekKeyRef {
+		t.Fatalf("deepseek clear did not fall back to the default ref: %+v", ds)
+	}
+}
