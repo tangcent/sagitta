@@ -13,7 +13,7 @@ const Instructions = `Sagitta plans a task once and then runs it on a schedule w
    - none: nothing to do.
 3. Always pass the revision from the latest response. A stale_revision error carries the current draft in error.current; show it to the user and continue from it.
 4. If a draft reports provider_guidance, show the issue in its message to the user before testing or registering it. If codex_path is present, ask whether to use the signed-in Codex CLI as Sagitta's default runtime for model steps. Only after explicit approval, pass that unchanged guidance object to provider_use_codex. Then check the draft again. A provider named explicitly in a workflow is never switched by this action. If a model run or test failed, report its error and use provider_check to get current setup guidance.
-5. For registered tasks, use task_show for the approved workflow. If the user asks to run an approved task now, call task_run. Use the returned run ID (or find it with run_list) and call run_show for step results and model usage.`
+5. Use draft_list to find an earlier draft and draft_show to continue it. For registered tasks, use task_show for the approved workflow. If the user asks to run an approved task now, call task_run. Use the returned run ID (or find it with run_list) and call run_show for step results and model usage. Pause or resume an approved task with task_pause and task_resume, and cancel a running run with run_cancel.`
 
 type param struct {
 	Name, Type, Description string
@@ -104,6 +104,9 @@ var tools = []tool{
 		Description: "Return a draft's current response, including its review once a workflow is planned.",
 		Params:      []param{pDraft},
 		Build:       func(a *argReader) []string { return []string{"draft", "show", a.id("draft_id")} }},
+	{Name: "draft_list", Title: "List drafts", ReadOnly: true,
+		Description: "List drafts with their state and latest revision, so an earlier or interrupted draft can be found and continued with draft_show.",
+		Build:       func(a *argReader) []string { return []string{"draft", "list"} }},
 	{Name: "draft_brief", Title: "Read the planning brief", ReadOnly: true,
 		Description: "For next_action plan: read the guide, catalog, sources and conversation. If the workflow needs an entry from installable, call draft_require with its name and why it is needed.",
 		Params:      []param{pDraft},
@@ -214,6 +217,14 @@ var tools = []tool{
 		Description: "Start the task's current approved workflow now, including any external effects it defines. Call only if the user asks to run it. Returns a run ID for run_show.",
 		Params:      []param{pTask},
 		Build:       func(a *argReader) []string { return []string{"task", "run", "--", a.str("task", true)} }},
+	{Name: "task_pause", Title: "Pause a task",
+		Description: "Pause a registered task so its trigger stops. The approved workflow, state and history are kept. Call task_resume to enable it again.",
+		Params:      []param{pTask},
+		Build:       func(a *argReader) []string { return []string{"task", "pause", "--", a.str("task", true)} }},
+	{Name: "task_resume", Title: "Resume a task",
+		Description: "Resume a paused task and return it to its schedule.",
+		Params:      []param{pTask},
+		Build:       func(a *argReader) []string { return []string{"task", "resume", "--", a.str("task", true)} }},
 	{Name: "run_list", Title: "List runs", ReadOnly: true,
 		Description: "List recent runs, optionally for one task.",
 		Params:      []param{{Name: "task", Type: "string", Description: "task ID or name"}},
@@ -228,4 +239,8 @@ var tools = []tool{
 		Description: "Inspect a run by ID, including its status, step results and model usage when available.",
 		Params:      []param{{Name: "run_id", Type: "string", Description: "run ID from task_run or run_list", Required: true}},
 		Build:       func(a *argReader) []string { return []string{"run", "show", a.id("run_id")} }},
+	{Name: "run_cancel", Title: "Cancel a run", Destructive: true,
+		Description: "Request cancellation of a run. No later step starts, but a step already writing may finish; call run_show afterwards to see what happened.",
+		Params:      []param{{Name: "run_id", Type: "string", Description: "run ID from task_run or run_list", Required: true}},
+		Build:       func(a *argReader) []string { return []string{"run", "cancel", a.id("run_id")} }},
 }

@@ -143,8 +143,11 @@ func TestAgentEntryPoints(t *testing.T) {
 	for _, tl := range m.call("tools/list", map[string]any{})["tools"].([]any) {
 		names = append(names, tl.(map[string]any)["name"].(string))
 	}
-	if !strings.Contains(strings.Join(names, ","), "draft_create,draft_show,draft_brief,draft_submit,draft_answer,draft_require,draft_decide,draft_recheck,draft_test,draft_register") {
+	if !strings.Contains(strings.Join(names, ","), "draft_create,draft_show,draft_list,draft_brief,draft_submit,draft_answer,draft_require,draft_decide,draft_recheck,draft_test,draft_register") {
 		t.Fatalf("tools: %v", names)
+	}
+	if !strings.Contains(strings.Join(names, ","), "task_list,task_show,task_run,task_pause,task_resume,run_list,run_show,run_cancel") {
+		t.Fatalf("lifecycle tools: %v", names)
 	}
 
 	d, isErr := m.tool("draft_create", map[string]any{"request": "merge acme/app#42 once CI passes", "planner": "agent"})
