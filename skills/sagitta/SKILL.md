@@ -44,7 +44,7 @@ Sagitta plans a task once, here in your session, and then its background service
 ## Other commands
 
 - `sagitta --json task list`, `task show <task>`, `task pause|resume <task>`, `task run <task> --wait`.
-- `sagitta --json run list [--task=<task>]`, `run show <run>`.
+- `sagitta --json run list [--task=<task>]`, `run show <run>`, `run cancel <run>`.
 - `sagitta --json connection list`, `connection check <name>`.
 - `sagitta --json cli list`, `cli check <name>`: the command-line programs workflows can run, as the service sees them.
 - `sagitta --json skill list [--available]`, `skill show <name>[@version] [--file <path>]`: the skills stored for planning, and the skills installed for agents that could be stored. Storing one (`sagitta skill add <folder>`) copies the user's skill into Sagitta, so ask the user before you run it.

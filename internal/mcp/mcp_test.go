@@ -80,6 +80,68 @@ func TestArgumentsReachTheCLISafely(t *testing.T) {
 	}
 }
 
+// Lifecycle tools map to the same CLI commands as the skill, keep free-form
+// task names behind "--", and never let a run ID read as a flag.
+func TestLifecycleTools(t *testing.T) {
+	var got [][]string
+	run := func(_ context.Context, args []string) ([]byte, bool, error) {
+		got = append(got, args)
+		return []byte(`[]`), true, nil
+	}
+	resps := serveLines(t, run,
+		`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`,
+		call(2, "draft_list", nil),
+		call(3, "task_pause", map[string]any{"task": "nightly build"}),
+		call(4, "task_resume", map[string]any{"task": "nightly build"}),
+		call(5, "run_cancel", map[string]any{"run_id": "r_1"}),
+		call(6, "run_cancel", map[string]any{"run_id": "-rf"}),
+	)
+	if len(resps) != 6 {
+		t.Fatalf("responses: %v", resps)
+	}
+
+	annotations := map[string]map[string]any{}
+	for _, item := range resps[0]["result"].(map[string]any)["tools"].([]any) {
+		tool := item.(map[string]any)
+		annotations[tool["name"].(string)] = tool["annotations"].(map[string]any)
+	}
+	for name, want := range map[string]map[string]any{
+		"draft_list":  {"readOnlyHint": true, "destructiveHint": false},
+		"task_pause":  {"readOnlyHint": false, "destructiveHint": false},
+		"task_resume": {"readOnlyHint": false, "destructiveHint": false},
+		"run_cancel":  {"readOnlyHint": false, "destructiveHint": true},
+	} {
+		ann, ok := annotations[name]
+		if !ok {
+			t.Fatalf("%s is not listed", name)
+		}
+		for key, value := range want {
+			if ann[key] != value {
+				t.Fatalf("%s %s = %v, want %v", name, key, ann[key], value)
+			}
+		}
+	}
+
+	want := [][]string{
+		{"draft", "list"},
+		{"task", "pause", "--", "nightly build"},
+		{"task", "resume", "--", "nightly build"},
+		{"run", "cancel", "r_1"},
+	}
+	if len(got) != len(want) {
+		t.Fatalf("CLI calls: %q", got)
+	}
+	for i := range want {
+		if strings.Join(got[i], "\x00") != strings.Join(want[i], "\x00") {
+			t.Fatalf("call %d: %q, want %q", i+1, got[i], want[i])
+		}
+	}
+	r := resps[5]["result"].(map[string]any)
+	if r["isError"] != true || !strings.Contains(r["content"].([]any)[0].(map[string]any)["text"].(string), "not a valid identifier") {
+		t.Fatalf("invalid run id: %v", r)
+	}
+}
+
 func TestProtocol(t *testing.T) {
 	failing := func(context.Context, []string) ([]byte, bool, error) {
 		return []byte(`{"error":{"code":"stale_revision","message":"changed","current":{"revision":3}}}`), false, nil
