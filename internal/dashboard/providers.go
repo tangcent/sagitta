@@ -210,26 +210,29 @@ func providerRequestFrom(values url.Values, name string) service.ProviderRequest
 			BaseURL:   values.Get("base_url"),
 			CLIPath:   values.Get("cli_path"),
 		},
-		Token:   values.Get("token"),
-		Planner: hasFormValue(values, "planner"),
-		Runtime: hasFormValue(values, "runtime"),
+		Token:      values.Get("token"),
+		ClearToken: hasFormValue(values, "clear_token"),
+		Planner:    hasFormValue(values, "planner"),
+		Runtime:    hasFormValue(values, "runtime"),
 	}
 	req.ProviderConfig.Token = req.Token
+	req.ProviderConfig.ClearToken = req.ClearToken
 	return req
 }
 
 func providerFormFrom(values url.Values, name string) providerForm {
 	return providerForm{
-		Name:      name,
-		PathName:  url.PathEscape(name),
-		Type:      values.Get("type"),
-		Model:     values.Get("model"),
-		Effort:    values.Get("effort"),
-		APIKeyRef: values.Get("key_ref"),
-		BaseURL:   values.Get("base_url"),
-		CLIPath:   values.Get("cli_path"),
-		Planner:   hasFormValue(values, "planner"),
-		Runtime:   hasFormValue(values, "runtime"),
+		Name:       name,
+		PathName:   url.PathEscape(name),
+		Type:       values.Get("type"),
+		Model:      values.Get("model"),
+		Effort:     values.Get("effort"),
+		APIKeyRef:  values.Get("key_ref"),
+		BaseURL:    values.Get("base_url"),
+		CLIPath:    values.Get("cli_path"),
+		Planner:    hasFormValue(values, "planner"),
+		Runtime:    hasFormValue(values, "runtime"),
+		ClearToken: hasFormValue(values, "clear_token"),
 	}
 }
 
@@ -249,7 +252,7 @@ func editProviderValues(values url.Values, name string, provider core.ProviderCo
 		mapped.Set("runtime", "on")
 	}
 	prefix := "edit_" + name + "_"
-	for _, key := range []string{"type", "model", "effort", "key_ref", "base_url", "cli_path", "token"} {
+	for _, key := range []string{"type", "model", "effort", "key_ref", "base_url", "cli_path", "token", "clear_token"} {
 		if supplied, ok := values[prefix+key]; ok {
 			mapped.Set(key, firstValue(supplied))
 		}
@@ -266,7 +269,7 @@ func editProviderValues(values url.Values, name string, provider core.ProviderCo
 func providerFormFromEditRequest(values url.Values, name string) providerForm {
 	prefix := "edit_" + name + "_"
 	mapped := url.Values{}
-	for _, key := range []string{"type", "model", "effort", "key_ref", "base_url", "cli_path"} {
+	for _, key := range []string{"type", "model", "effort", "key_ref", "base_url", "cli_path", "clear_token"} {
 		if supplied, ok := values[prefix+key]; ok {
 			mapped.Set(key, firstValue(supplied))
 		}

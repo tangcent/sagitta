@@ -341,12 +341,14 @@ func decodeInto(r *http.Request, v any) error {
 }
 
 // ProviderRequest sets a provider. Token is accepted only on the request so
-// it never appears in the settings returned by GET /v1/providers.
+// it never appears in the settings returned by GET /v1/providers. ClearToken
+// removes a stored inline token; omitting Token keeps it.
 type ProviderRequest struct {
 	core.ProviderConfig
-	Token   string `json:"token,omitempty"`
-	Planner bool   `json:"planner,omitempty"`
-	Runtime bool   `json:"runtime,omitempty"`
+	Token      string `json:"token,omitempty"`
+	ClearToken bool   `json:"clear_token,omitempty"`
+	Planner    bool   `json:"planner,omitempty"`
+	Runtime    bool   `json:"runtime,omitempty"`
 }
 
 // ProviderRolesRequest updates both default roles at once.
@@ -441,6 +443,7 @@ func (h *handler) addProvider(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	req.ProviderConfig.Token = req.Token
+	req.ProviderConfig.ClearToken = req.ClearToken
 	ps, err := h.c.AddProvider(req.ProviderConfig, req.Planner, req.Runtime)
 	write(w, ps, err)
 }
@@ -453,6 +456,7 @@ func (h *handler) setProvider(w http.ResponseWriter, r *http.Request) {
 	}
 	req.Name = r.PathValue("name")
 	req.ProviderConfig.Token = req.Token
+	req.ProviderConfig.ClearToken = req.ClearToken
 	ps, err := h.c.SetProvider(req.ProviderConfig, req.Planner, req.Runtime)
 	write(w, ps, err)
 }

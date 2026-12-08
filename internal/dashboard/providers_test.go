@@ -129,6 +129,44 @@ func TestProviderEditForm(t *testing.T) {
 	h.post("/providers/missing/edit", url.Values{"edit_missing_type": {"anthropic"}}, http.StatusNotFound, "not found", "Providers")
 }
 
+func TestProviderEditClearsInlineToken(t *testing.T) {
+	h := newDashboardHarness(t)
+	if _, err := h.c.SetProvider(core.ProviderConfig{
+		Name:  "claude",
+		Type:  "anthropic",
+		Model: "claude-fixture",
+		Token: "secret-inline-value",
+	}, false, true); err != nil {
+		t.Fatal(err)
+	}
+
+	page := h.post("/providers/claude/edit", url.Values{
+		"edit_claude_type": {"anthropic"}, "edit_claude_model": {"claude-fixture"}, "edit_claude_clear_token": {"on"},
+	}, http.StatusOK, "Provider updated.")
+	if strings.Contains(page.Body.String(), "(inline token)") {
+		t.Fatal("cleared inline credential is still listed")
+	}
+	ps, err := h.c.Providers()
+	if err != nil {
+		t.Fatal(err)
+	}
+	provider := findProvider(t, ps, "claude")
+	if provider.InlineCredential || provider.APIKeyRef != "" || provider.Model != "claude-fixture" {
+		t.Fatalf("clear changed other settings: %+v", provider)
+	}
+
+	h.post("/providers/claude/edit", url.Values{
+		"edit_claude_type": {"anthropic"}, "edit_claude_token": {"new-token"}, "edit_claude_clear_token": {"on"},
+	}, http.StatusBadRequest, "clear-token")
+	ps, err = h.c.Providers()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if findProvider(t, ps, "claude").InlineCredential {
+		t.Fatal("rejected edit stored a token")
+	}
+}
+
 func TestProviderEditKeepsRoutesUnlessTheRoleChanges(t *testing.T) {
 	h := newDashboardHarness(t)
 	for _, name := range []string{"claude", "fallback"} {

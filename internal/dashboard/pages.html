@@ -626,9 +626,10 @@
   <div class="field"><label for="edit-cli-path-{{$name}}">Codex CLI path</label><input id="edit-cli-path-{{$name}}" name="edit_{{$name}}_cli_path" value="{{$form.CLIPath}}"></div>
   <div class="field"><label><input type="checkbox" name="edit_{{$name}}_planner" {{if $form.Planner}}checked{{end}}> Use for planning</label></div>
   <div class="field"><label><input type="checkbox" name="edit_{{$name}}_runtime" {{if $form.Runtime}}checked{{end}}> Use for model steps</label></div>
-  {{if $form.InlineCredential}}<p class="muted">An inline token is stored. Saving with an empty token keeps it; enter a key ref, a new token, or change the type to replace it.</p>{{end}}
+  {{if $form.InlineCredential}}<p class="muted">An inline token is stored. Saving with an empty token keeps it; enter a key ref, a new token, check "Remove the stored inline token", or change the type to replace it.</p>{{end}}
   <details><summary>Inline token</summary>
     <div class="field"><label for="edit-token-{{$name}}">Token</label><input id="edit-token-{{$name}}" type="password" name="edit_{{$name}}_token" autocomplete="off" maxlength="4096"><p class="muted">Leave empty to keep the stored token. Enter a key ref or a new token to replace it.</p></div>
+    <div class="field"><label><input type="checkbox" name="edit_{{$name}}_clear_token" {{if $form.ClearToken}}checked{{end}}> Remove the stored inline token</label></div>
   </details>
   <div class="actions"><button type="submit" class="primary">Save provider</button></div>
 </form>

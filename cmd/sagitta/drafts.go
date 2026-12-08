@@ -466,16 +466,17 @@ type providerCmd struct {
 }
 
 type providerSetCmd struct {
-	Name    string `arg:"" help:"provider name"`
-	Type    string `default:"anthropic" help:"provider type: anthropic, deepseek, or codex"`
-	Model   string `help:"model ID (defaults depend on the provider)"`
-	Effort  string `help:"anthropic: low, medium, high, xhigh or max (default: the model's); deepseek: none, low, high or max (default none)"`
-	KeyRef  string `name:"key-ref" help:"where the API key lives: env:NAME or keychain:SERVICE (default: the SDK's own lookup for anthropic, env:DEEPSEEK_API_KEY for deepseek)"`
-	Key     string `help:"inline API token; stored outside the provider list"`
-	BaseURL string `name:"base-url" help:"API endpoint override"`
-	CLIPath string `name:"cli-path" help:"absolute path to the Codex CLI, if the service cannot find it"`
-	Planner bool   `help:"use this provider to plan tasks in the service (otherwise your agent session plans)"`
-	Runtime bool   `help:"use this provider for model steps by default"`
+	Name       string `arg:"" help:"provider name"`
+	Type       string `default:"anthropic" help:"provider type: anthropic, deepseek, or codex"`
+	Model      string `help:"model ID (defaults depend on the provider)"`
+	Effort     string `help:"anthropic: low, medium, high, xhigh or max (default: the model's); deepseek: none, low, high or max (default none)"`
+	KeyRef     string `name:"key-ref" help:"where the API key lives: env:NAME or keychain:SERVICE (default: the SDK's own lookup for anthropic, env:DEEPSEEK_API_KEY for deepseek)"`
+	Key        string `help:"inline API token; stored outside the provider list"`
+	ClearToken bool   `name:"clear-token" help:"remove the stored inline token (keeps a key-ref or the SDK's own lookup)"`
+	BaseURL    string `name:"base-url" help:"API endpoint override"`
+	CLIPath    string `name:"cli-path" help:"absolute path to the Codex CLI, if the service cannot find it"`
+	Planner    bool   `help:"use this provider to plan tasks in the service (otherwise your agent session plans)"`
+	Runtime    bool   `help:"use this provider for model steps by default"`
 }
 
 type providerListCmd struct{}
@@ -510,7 +511,7 @@ func runProvider(g globals, c *providerCmd, cmd string) error {
 	case "list":
 		raw, err = cl.Do("GET", "/v1/providers", nil, nil, &ps)
 	case "set":
-		req := service.ProviderRequest{ProviderConfig: core.ProviderConfig{Type: c.Set.Type, Model: c.Set.Model, Effort: c.Set.Effort, APIKeyRef: c.Set.KeyRef, BaseURL: c.Set.BaseURL, CLIPath: c.Set.CLIPath}, Token: c.Set.Key, Planner: c.Set.Planner, Runtime: c.Set.Runtime}
+		req := service.ProviderRequest{ProviderConfig: core.ProviderConfig{Type: c.Set.Type, Model: c.Set.Model, Effort: c.Set.Effort, APIKeyRef: c.Set.KeyRef, BaseURL: c.Set.BaseURL, CLIPath: c.Set.CLIPath}, Token: c.Set.Key, ClearToken: c.Set.ClearToken, Planner: c.Set.Planner, Runtime: c.Set.Runtime}
 		raw, err = cl.Do("PUT", "/v1/providers/"+url.PathEscape(c.Set.Name), nil, req, &ps)
 	case "remove":
 		raw, err = cl.Do("DELETE", "/v1/providers/"+url.PathEscape(c.Remove.Name), nil, nil, &ps)

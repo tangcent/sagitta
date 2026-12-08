@@ -287,7 +287,7 @@ Model steps run unattended in the service and need a model provider. DeepSeek wo
 password from the platform's credential store — the login keychain on macOS,
 libsecret through `secret-tool` on Linux, and Credential Manager on Windows —
 even when the service runs in the background, and `env:NAME` reads a variable
-from the service's environment (default `env:DEEPSEEK_API_KEY`). An inline token can be supplied with `--key` or typed into the interactive prompt; it is stored unencrypted in Sagitta's local database, separately from the provider list, and never printed by `provider list`, including `--json`. `provider set` keeps a stored token unless you pass a new `--key`, a `--key-ref` or a different `--type`. `provider add --name` refuses a name that already exists.
+from the service's environment (default `env:DEEPSEEK_API_KEY`). An inline token can be supplied with `--key` or typed into the interactive prompt; it is stored unencrypted in Sagitta's local database, separately from the provider list, and never printed by `provider list`, including `--json`. `provider set` keeps a stored token unless you pass a new `--key`, a `--key-ref`, a different `--type`, or `--clear-token`, which removes the stored token and falls back to a key-ref or the provider's own lookup. `provider add --name` refuses a name that already exists.
 
 ```sh
 ./sagitta provider add deepseek                       # prompts for token, lists models, confirms the default
