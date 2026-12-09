@@ -1,7 +1,12 @@
 name: 'Auto Label PR'
 
+# GitHub blocks pull_request_target by default in public repositories since
+# December 2, 2026. This workflow only reads the pull request and writes
+# labels plus one status comment, so the pull_request event is enough for
+# branches in this repository. Pull requests from forks get a read-only
+# token and are skipped below.
 on:
-  pull_request_target:
+  pull_request:
     types: [ opened, synchronize, reopened, edited ]
 
 permissions:
@@ -61,6 +66,10 @@ jobs:
 
             // Dependency bots do not follow this format; do not nag them.
             const isBot = /\[bot\]$/.test(pr.user?.login || '');
+
+            // Fork pull requests get a read-only token, so labels and the
+            // status comment cannot be written.
+            if (pr.head.repo?.full_name !== `${owner}/${repo}`) return;
 
             const commits = await github.paginate(github.rest.pulls.listCommits, {
               owner, repo, pull_number: number, per_page: 100
