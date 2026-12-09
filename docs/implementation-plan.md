@@ -270,7 +270,9 @@ fixture, trialed and registered it, and inspected a successful run with zero
 model calls. The MCP session used `task_show`, `task_run`, and `run_show`
 with Codex's normal approval flow for the manual run.
 
-On December 7, 2026, a TRAE session exercised the installed Skill against isolated Sagitta data on Windows. It created a draft, asked for Fetch, rechecked while the program was still missing, then installed Fetch into a private virtual environment and rechecked successfully. It planned and submitted a workflow, hit the write-confirmation gate, trialed with explicit approval, registered the task, ran it, and inspected the run with zero model calls. Registering an old revision returned `stale_revision`. The MCP server entry was registered in the client configuration and returned its tool list and task state over stdio; calling its tools from a fresh TRAE chat remains to be checked. This environment resolves every host to a non-public address, so the Fetch server refused live requests and the accepted trial used a `result.log` fixture.
+On December 7, 2026, a TRAE session exercised the installed Skill against isolated Sagitta data on Windows. It created a draft, asked for Fetch, rechecked while the program was still missing, then installed Fetch into a private virtual environment and rechecked successfully. It planned and submitted a workflow, hit the write-confirmation gate, trialed with explicit approval, registered the task, ran it, and inspected the run with zero model calls. Registering an old revision returned `stale_revision`. The MCP server entry was registered in the client configuration and returned its tool list and task state over stdio. This environment resolves every host to a non-public address, so the Fetch server refused live requests and the accepted trial used a `result.log` fixture.
+
+On December 9, 2026, a fresh TRAE chat called the Sagitta MCP tools through the registered server against the isolated data directory, with v0.3.4 installed. `task_list` returned the existing `morning-news-log` task, so the tool call reached the service and its state. TRAE did not show a per-call approval prompt for these read-only tools; the client decides whether to confirm a call, and Sagitta only supplies the tool annotations.
 
 Native desktop acceptance is deferred; installer service registration plus a browser bookmark to the Web dashboard already covers the original background-execution check.
 
@@ -279,10 +281,9 @@ Native desktop acceptance is deferred; installer service registration plus a bro
 1. Use the isolated lifecycle check as the baseline for entry-point
    acceptance. Record interactive checks separately from automated CLI,
    Web handler, package, and MCP protocol checks.
-2. The Skill lifecycle and the MCP stdio entry point are verified in TRAE.
-   Finish the MCP check by calling its tools from a fresh TRAE chat,
-   including the client's approval prompts. Native desktop validation is
-   deferred.
+2. The Skill lifecycle and the MCP stdio entry point are verified in TRAE,
+   including tool calls from a fresh chat against isolated data. Native
+   desktop validation is deferred.
 
 ## Later routing milestones
 
