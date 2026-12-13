@@ -49,3 +49,19 @@ func TestModelProfilesOverHTTP(t *testing.T) {
 		t.Fatalf("second remove: %d", status)
 	}
 }
+
+func TestModelProfilesRefreshValidation(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "sagitta.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := core.New(core.Config{Store: st})
+	srv := httptest.NewServer(service.Handler(c))
+	defer func() { srv.Close(); c.Wait(); st.Close() }()
+	cl := srv.Client()
+
+	status, body := requestJSON(t, cl, srv.URL, http.MethodPost, "/v1/model-profiles/refresh", `{"type":"openai"}`)
+	if status != http.StatusBadRequest || !strings.Contains(body, "unsupported provider type") {
+		t.Fatalf("refresh: %d %s", status, body)
+	}
+}

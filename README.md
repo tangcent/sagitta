@@ -298,8 +298,17 @@ sagitta model profile set anthropic claude-sonnet-4-5 \
   --checked 2026-12-13
 sagitta model profile list
 sagitta model profile check
+sagitta model profile refresh            # preview proposals for missing or stale profiles
+sagitta model profile refresh --apply    # save the proposals
 sagitta model profile remove anthropic claude-sonnet-4-5
 ```
+
+`model profile refresh` reads the official pages listed for each provider
+type, sends only the public model IDs and page text to the planner model, and
+proposes profiles with the page as their source. It skips profiles that are
+still current, reports models no account offers as ineligible, and saves
+nothing unless you pass `--apply`. Account details, credentials, and task
+inputs never leave Sagitta.
 
 A checked profile needs a source. Profiles checked more than 90 days ago are
 reported as stale, and profiles without a checked date as unknown, so missing

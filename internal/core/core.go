@@ -87,6 +87,9 @@ type Config struct {
 	// CLIDirs are folders searched first for curated command-line
 	// programs such as gh (tests).
 	CLIDirs []string
+	// ProfileSources replaces the official pages the model profile lookup
+	// reads, so tests can point at local servers.
+	ProfileSources map[string][]ProfileSource
 	// SkillDirs are the agent skills folders `skill list --available`
 	// looks in. Nil means the known clients' folders in the home folder.
 	SkillDirs []string

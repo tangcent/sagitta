@@ -172,7 +172,7 @@ func main() {
 	case "provider add", "provider set", "provider list", "provider remove", "provider discover",
 		"provider inventory", "provider routes", "provider init", "provider check", "provider use-codex":
 		err = runProvider(g, &root.Provider, cmdPath)
-	case "model profile list", "model profile set", "model profile remove", "model profile check":
+	case "model profile list", "model profile set", "model profile remove", "model profile check", "model profile refresh":
 		err = runModel(g, &root.Model, cmdPath)
 	case "source add", "source list", "source remove":
 		err = runSource(g, &root.Source, cmdPath)
