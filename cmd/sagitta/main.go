@@ -98,6 +98,7 @@ type cli struct {
 	Tool       toolCmd       `cmd:"" aliases:"tools" help:"reusable tools"`
 	Draft      draftCmd      `cmd:"" aliases:"drafts" help:"turn plain words into a task"`
 	Provider   providerCmd   `cmd:"" aliases:"providers" help:"model provider accounts"`
+	Model      modelCmd      `cmd:"" help:"model profiles used to route steps"`
 	Source     sourceCmd     `cmd:"" aliases:"sources" help:"fixture sources"`
 	Connection connectionCmd `cmd:"" aliases:"connections" help:"integration sign-in"`
 	CLI        cliCmd        `cmd:"" name:"cli" aliases:"clis" help:"command-line programs workflows can run"`
@@ -171,6 +172,8 @@ func main() {
 	case "provider add", "provider set", "provider list", "provider remove", "provider discover",
 		"provider inventory", "provider routes", "provider init", "provider check", "provider use-codex":
 		err = runProvider(g, &root.Provider, cmdPath)
+	case "model profile list", "model profile set", "model profile remove", "model profile check":
+		err = runModel(g, &root.Model, cmdPath)
 	case "source add", "source list", "source remove":
 		err = runSource(g, &root.Source, cmdPath)
 	case "connection list", "connection set", "connection check", "connection remove":

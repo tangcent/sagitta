@@ -301,6 +301,8 @@ for the role boundaries.
   stale facts explicitly. When a refresh is needed, a bounded lookup can
   retrieve official sources using public model IDs. Core keeps account
   details, credentials, and task inputs out of lookup requests.
+  The profile store and `sagitta model profile list|set|remove|check` are in
+  place; the bounded lookup and the evaluation fixtures remain.
 - Create versioned fixtures for workflow planning, structured extraction,
   and ambiguous review judgments. Define scoring before running the
   comparison. Measure workflow validity and permission fit, first-pass

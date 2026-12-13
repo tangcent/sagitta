@@ -281,6 +281,30 @@ file contains a `planner` and a `runtime` array of
 `{"provider":"account-name","model":"model-id"}` objects. An omitted or
 empty role uses its existing provider default.
 
+### Record model profiles
+
+A model profile stores documented facts about one exact model ID: its
+lifecycle, capabilities, prices or allowance, source, and when it was checked.
+Profiles help routing reasons cite evidence. A profile never adds a model:
+`model profile check` marks a profile ineligible when no account of the same
+type offers that exact model, and lists account models that still lack a
+profile.
+
+```sh
+sagitta model profile set anthropic claude-sonnet-4-5 \
+  --lifecycle stable --capability planning --capability structured-output \
+  --access api --input-price 3 --output-price 15 --currency USD \
+  --source https://docs.anthropic.com/en/docs/about-claude/models \
+  --checked 2026-12-13
+sagitta model profile list
+sagitta model profile check
+sagitta model profile remove anthropic claude-sonnet-4-5
+```
+
+A checked profile needs a source. Profiles checked more than 90 days ago are
+reported as stale, and profiles without a checked date as unknown, so missing
+evidence stays visible instead of being guessed.
+
 ### Model steps
 
 Model steps run unattended in the service and need a model provider. DeepSeek works through its JSON mode. Credentials normally stay where they are: `keychain:SERVICE` reads a generic

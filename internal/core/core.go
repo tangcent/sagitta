@@ -98,6 +98,7 @@ type Core struct {
 	pmu                sync.Mutex
 	built              map[string]builtProvider
 	providerSettingsMu sync.Mutex
+	modelProfileMu     sync.Mutex
 	providerUI         providerUI
 	providerInit       *pendingProviderInit
 	draftProviderInit  *draftProviderInit
