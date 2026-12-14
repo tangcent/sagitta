@@ -97,6 +97,7 @@ func Handler(c *core.Core) http.Handler {
 	mux.HandleFunc("DELETE /v1/model-profiles", h.removeModelProfile)
 	mux.HandleFunc("GET /v1/model-profiles/report", h.modelProfileReport)
 	mux.HandleFunc("POST /v1/model-profiles/refresh", h.refreshModelProfiles)
+	mux.HandleFunc("POST /v1/model-evaluations", h.evaluateModels)
 	mux.HandleFunc("GET /v1/sources", h.listSources)
 	mux.HandleFunc("PUT /v1/sources/{name}", h.addSource)
 	mux.HandleFunc("DELETE /v1/sources/{name}", h.removeSource)

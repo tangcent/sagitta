@@ -12,7 +12,8 @@ import (
 )
 
 type modelCmd struct {
-	Profile modelProfileCmd `cmd:"" help:"documented facts used to route model steps"`
+	Profile  modelProfileCmd  `cmd:"" help:"documented facts used to route model steps"`
+	Evaluate modelEvaluateCmd `cmd:"" help:"compare eligible models on the same fixtures"`
 }
 
 type modelProfileCmd struct {
