@@ -8,6 +8,7 @@ import (
 
 	"github.com/tangcent/sagitta/internal/client"
 	"github.com/tangcent/sagitta/internal/core"
+	"github.com/tangcent/sagitta/internal/service"
 )
 
 type modelCmd struct {
@@ -15,10 +16,11 @@ type modelCmd struct {
 }
 
 type modelProfileCmd struct {
-	List   modelProfileListCmd   `cmd:"" help:"list saved model profiles"`
-	Set    modelProfileSetCmd    `cmd:"" help:"add or replace a model profile"`
-	Remove modelProfileRemoveCmd `cmd:"" help:"remove a model profile"`
-	Check  modelProfileCheckCmd  `cmd:"" help:"compare profiles with the models each account can use"`
+	List    modelProfileListCmd    `cmd:"" help:"list saved model profiles"`
+	Set     modelProfileSetCmd     `cmd:"" help:"add or replace a model profile"`
+	Remove  modelProfileRemoveCmd  `cmd:"" help:"remove a model profile"`
+	Check   modelProfileCheckCmd   `cmd:"" help:"compare profiles with the models each account can use"`
+	Refresh modelProfileRefreshCmd `cmd:"" help:"fill missing or stale profiles from official pages"`
 }
 
 type modelProfileListCmd struct{}
@@ -44,6 +46,12 @@ type modelProfileRemoveCmd struct {
 
 type modelProfileCheckCmd struct{}
 
+type modelProfileRefreshCmd struct {
+	Type  string `help:"only this provider type"`
+	Model string `help:"only this exact model ID"`
+	Apply bool   `help:"save the proposals"`
+}
+
 func runModel(g globals, c *modelCmd, cmd string) error {
 	switch strings.TrimPrefix(cmd, "model ") {
 	case "profile list":
@@ -54,6 +62,8 @@ func runModel(g globals, c *modelCmd, cmd string) error {
 		return removeModelProfile(g, &c.Profile.Remove)
 	case "profile check":
 		return checkModelProfiles(g)
+	case "profile refresh":
+		return refreshModelProfiles(g, &c.Profile.Refresh)
 	}
 	return fmt.Errorf("unknown model command %q", cmd)
 }
@@ -116,6 +126,16 @@ func checkModelProfiles(g globals) error {
 	return emitRaw(g, raw, func(w io.Writer) { printModelProfileReport(w, report) })
 }
 
+func refreshModelProfiles(g globals, c *modelProfileRefreshCmd) error {
+	req := service.ProfileRefreshRequest{Type: c.Type, Model: c.Model, Apply: c.Apply}
+	var result core.ProfileRefreshResult
+	raw, err := client.New(g.socket()).Do("POST", "/v1/model-profiles/refresh", nil, req, &result)
+	if err != nil {
+		return err
+	}
+	return emitRaw(g, raw, func(w io.Writer) { printProfileRefresh(w, result) })
+}
+
 func printModelProfiles(w io.Writer, profiles []core.ModelProfile) {
 	if len(profiles) == 0 {
 		fmt.Fprintln(w, "No model profiles are saved.")
@@ -164,5 +184,26 @@ func printModelProfileReport(w io.Writer, r core.ModelProfileReport) {
 		if a.Error != "" {
 			fmt.Fprintf(w, "%s (%s): %s\n", a.Provider, a.Type, a.Error)
 		}
+	}
+}
+
+func printProfileRefresh(w io.Writer, r core.ProfileRefreshResult) {
+	fmt.Fprintf(w, "Checked %s\n", r.CheckedAt)
+	for _, source := range r.Sources {
+		fmt.Fprintf(w, "  source: %s (%s)\n", source.URL, source.Title)
+	}
+	if len(r.Proposed) == 0 {
+		fmt.Fprintln(w, "No profile proposals.")
+	} else {
+		printModelProfiles(w, r.Proposed)
+	}
+	for _, skipped := range r.Skipped {
+		fmt.Fprintf(w, "  current: %s\n", skipped)
+	}
+	for _, problem := range r.Errors {
+		fmt.Fprintf(w, "  error: %s\n", problem)
+	}
+	if r.Applied {
+		fmt.Fprintln(w, "Proposals saved.")
 	}
 }

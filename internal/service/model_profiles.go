@@ -35,3 +35,22 @@ func (h *handler) modelProfileReport(w http.ResponseWriter, r *http.Request) {
 	report, err := h.c.CheckModelProfiles(ctx)
 	write(w, report, err)
 }
+
+// ProfileRefreshRequest limits a lookup and says whether to save it.
+type ProfileRefreshRequest struct {
+	Type  string `json:"type,omitempty"`
+	Model string `json:"model,omitempty"`
+	Apply bool   `json:"apply,omitempty"`
+}
+
+func (h *handler) refreshModelProfiles(w http.ResponseWriter, r *http.Request) {
+	var req ProfileRefreshRequest
+	if err := decodeInto(r, &req); err != nil {
+		write(w, nil, err)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 4*time.Minute)
+	defer cancel()
+	result, err := h.c.RefreshModelProfiles(ctx, core.ProfileRefreshOptions{ProviderType: req.Type, Model: req.Model, Apply: req.Apply})
+	write(w, result, err)
+}
