@@ -174,6 +174,8 @@ func main() {
 		err = runProvider(g, &root.Provider, cmdPath)
 	case "model profile list", "model profile set", "model profile remove", "model profile check", "model profile refresh":
 		err = runModel(g, &root.Model, cmdPath)
+	case "model evaluate":
+		err = evaluateModels(g, &root.Model.Evaluate)
 	case "source add", "source list", "source remove":
 		err = runSource(g, &root.Source, cmdPath)
 	case "connection list", "connection set", "connection check", "connection remove":

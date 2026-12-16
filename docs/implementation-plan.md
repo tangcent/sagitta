@@ -301,13 +301,16 @@ for the role boundaries.
   stale facts explicitly. When a refresh is needed, a bounded lookup can
   retrieve official sources using public model IDs. Core keeps account
   details, credentials, and task inputs out of lookup requests.
-  The profile store, the `sagitta model profile` commands, and the bounded
-  official-source lookup are in place; the evaluation fixtures remain.
+  The profile store, the `sagitta model profile` commands, the bounded
+  official-source lookup, and the local fixture comparison are in place.
 - Create versioned fixtures for workflow planning, structured extraction,
   and ambiguous review judgments. Define scoring before running the
   comparison. Measure workflow validity and permission fit, first-pass
   schema validity, task accuracy, latency, and reported token usage. Report
   price estimates only when both pricing and usage are known.
+  `sagitta model evaluate` applies deterministic checks to the bundled
+  fixtures or to a fixture folder and labels the report as shortlist
+  evidence.
 - **Acceptance.** A documented local command compares eligible models on
   the same fixtures and produces an inspectable report with model IDs,
   fixture version, scores, and usage. Offline checks cover current, stale,
@@ -315,7 +318,9 @@ for the role boundaries.
   unavailable to the account. Trial with the available live providers and
   label fixture-based provider runs separately. Route recommendations cite
   the evidence they used and retain the existing route if evidence or
-  validation is insufficient.
+  validation is insufficient. The local command and its offline checks are in
+  place; a live-provider trial and route recommendations from this evidence
+  remain.
 
 **7. Model routing by step requirements**
 

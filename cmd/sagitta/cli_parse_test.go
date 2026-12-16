@@ -64,6 +64,7 @@ func TestCLICommandTree(t *testing.T) {
 		{[]string{"model", "profile", "remove", "anthropic", "claude-x"}, "model profile remove"},
 		{[]string{"model", "profile", "check"}, "model profile check"},
 		{[]string{"model", "profile", "refresh"}, "model profile refresh"},
+		{[]string{"model", "evaluate"}, "model evaluate"},
 		{[]string{"source", "add", "s1"}, "source add"},
 		{[]string{"source", "list"}, "source list"},
 		{[]string{"source", "remove", "s1"}, "source remove"},

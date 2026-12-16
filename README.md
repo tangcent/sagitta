@@ -314,6 +314,24 @@ A checked profile needs a source. Profiles checked more than 90 days ago are
 reported as stale, and profiles without a checked date as unknown, so missing
 evidence stays visible instead of being guessed.
 
+### Compare models on fixtures
+
+`sagitta model evaluate` runs the same fixtures against every eligible account
+model and reports passes, average latency, errors, and a cost estimate when
+usage and documented pricing are both known. The report is shortlist
+evidence: it narrows the choice, while real task runs confirm it.
+
+```sh
+sagitta model evaluate
+sagitta model evaluate --type anthropic
+sagitta model evaluate --fixtures ./evaluation/fixtures --report evaluation.md
+```
+
+Each fixture file in `--fixtures` is one JSON object with `name`,
+`instructions`, `input`, `expected`, and `match` (`exact`, `contains`, or
+`json`). Without `--fixtures`, three built-in fixtures check instruction
+following, JSON output, and ignoring instructions embedded in input.
+
 ### Model steps
 
 Model steps run unattended in the service and need a model provider. DeepSeek works through its JSON mode. Credentials normally stay where they are: `keychain:SERVICE` reads a generic
